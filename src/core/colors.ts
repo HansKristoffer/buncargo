@@ -2,17 +2,10 @@ import { fstatSync, statSync } from "node:fs";
 import { isCI } from "./runtime-flags";
 
 /**
- * ANSI styles for terminal output: the ones buncargo uses, with picocolors'
- * escapes and nesting. Color is never on with `NO_COLOR` or `--no-color`;
- * always with `FORCE_COLOR`, `--color` or in CI; otherwise when stdout is a
- * terminal and `TERM` is not `dumb`. Unlike picocolors, CI is `isCI()` (so
- * `CI=false` is not CI, and `GITHUB_ACTIONS` alone is), and Windows gets no
- * special case.
+ * ANSI styles for terminal output, with picocolors' escapes and nesting.
  *
- * Decided on the first styled string, not at import, and without touching
- * `process.stdout`: reading `process.stdout.isTTY` makes Bun build the stdout
- * stream and load `node:tty` and `node:net`, about 17 ms on every command,
- * including one that prints only JSON.
+ * Decided on the first styled string and without `process.stdout.isTTY`: that
+ * makes Bun load `node:tty` and `node:net`, about 17 ms on every command.
  */
 
 let enabled: boolean | undefined;

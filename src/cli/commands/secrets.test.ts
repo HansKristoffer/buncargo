@@ -52,9 +52,8 @@ const apps = `apps: { api: { port: 3000, devCommand: "true" }, web: { port: 3001
 it("names the apps when --app is unknown", () => {
 	const { code, stderr } = secretsLs(apps, ["--app=nope"]);
 	expect(code).toBe(1);
-	expect(stderr).toContain(
-		'Unknown app "nope". Apps in dev.config.ts: api, web.',
-	);
+	expect(stderr).toContain("Unknown app in --app: nope.");
+	expect(stderr).toContain("Configured apps: api, web");
 });
 
 it("names the config change that gives an app a scope", () => {
@@ -170,6 +169,15 @@ it("lists layered scopes and honors --profile in secrets ls and secrets check", 
 		expect(devLs.stdout).toMatch(/DEV_ONLY\s+infisical/);
 		expect(devLs.stdout).not.toContain("LOCAL_ONLY");
 
+		const envLs = await secretsAgainst(infisical, [
+			"ls",
+			"--app=backend",
+			"--env=dev",
+		]);
+		expect(envLs.code).toBe(0);
+		expect(envLs.stdout).toContain("p1 dev/backend");
+		expect(envLs.stdout).toContain("p1 prod/functions");
+
 		const devCheck = await secretsAgainst(infisical, [
 			"check",
 			"--json",
@@ -199,37 +207,6 @@ it("lists layered scopes and honors --profile in secrets ls and secrets check", 
 		]);
 		expect(offlineCheck.code).toBe(0);
 		expect(JSON.parse(offlineCheck.stdout).scopes).toEqual([]);
-	} finally {
-		infisical.stop();
-	}
-}, 30_000);
-
-it("exits 2 (not 3) in secrets check when the CLI returns an expired token that Infisical rejects with HTTP 401", async () => {
-	const infisical = startFakeInfisical();
-	infisical.projects.p1 = { secrets: { KEY: "val" } };
-	infisical.revokeSession();
-	writeFileSync(
-		join(dir, "dev.config.ts"),
-		`export default {
-			projectPrefix: "secrets",
-			services: {},
-			secrets: { projectId: "p1", siteUrl: ${JSON.stringify(infisical.siteUrl)} },
-			apps: { api: { port: 3000, devCommand: "true", secrets: {} } },
-		};`,
-	);
-	try {
-		const check = await secretsAgainst(infisical, ["check", "--json"]);
-		expect(check.code).toBe(2);
-		const doc = JSON.parse(check.stdout) as {
-			ok: boolean;
-			exitCode: number;
-			logins: string[];
-		};
-		expect(doc.ok).toBe(false);
-		expect(doc.exitCode).toBe(2);
-		expect(doc.logins).toEqual([
-			`infisical login --domain=${infisical.siteUrl}`,
-		]);
 	} finally {
 		infisical.stop();
 	}

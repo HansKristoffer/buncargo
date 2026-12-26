@@ -5,9 +5,7 @@ import { DetachedApp } from "./detached-app";
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => jest.useRealTimers());
 
-// Watching read the process identity every second: one `ps` fork per second
-// per adopted app on macOS. Liveness is `kill(pid, 0)`; the identity is only
-// checked before a signal.
+// Reading the identity on every poll would fork `ps` each second on macOS.
 it("watches an adopted server by its pid alone, and reports its exit", async () => {
 	const server = spawn(
 		process.execPath,

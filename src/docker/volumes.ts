@@ -12,14 +12,9 @@ import { dockerUnixSocketPath, runDockerAsync } from "./binary";
 import { askDockerEngine } from "./engine";
 
 /**
- * Reading and removing Docker volumes, for `buncargo prune`.
- *
- * Attribution comes from Compose's own `com.docker.compose.project` label,
- * which Compose writes when it creates the volume. Buncargo adds no labels of
- * its own: changing a volume's definition makes Compose prompt to recreate it,
- * and recreating a volume is exactly the data loss prune exists to avoid.
+ * Compose's own label. Never add one of ours to a volume: a changed definition
+ * makes Compose prompt to recreate it, and the data is gone.
  */
-
 const LIST_ARGS = [
 	"volume",
 	"ls",
@@ -28,12 +23,9 @@ const LIST_ARGS = [
 ];
 
 /**
- * Docker's own name for a volume nobody named: 64 hex characters.
- *
- * These are anonymous volumes, created for a container's unnamed mount and
- * removed with it. A compose file's named volume never looks like this, so
- * they are not buncargo's to reason about, and on a working machine there
- * are hundreds, which would bury the handful that matter.
+ * Docker's own name for a container's unnamed mount: 64 hex characters, never
+ * a compose file's. A working machine has hundreds, which would bury the
+ * volumes that matter.
  */
 function isAnonymousVolume(name: string): boolean {
 	return /^[0-9a-f]{64}$/.test(name);

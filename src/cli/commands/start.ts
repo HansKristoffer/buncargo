@@ -1,8 +1,12 @@
-import { findRunsByRoot } from "../../core/run-registry";
+import {
+	findRunsByRoot,
+	isAppDown,
+	type RunEntry,
+} from "../../core/run-registry";
 import { cliName } from "../../core/runtime-flags";
 // The leaf: the loader itself builds environments, which this only asks a run for.
 import { requireConfigLocation } from "../../loader/find-config-file";
-import { defineCommand } from "../command-spec";
+import { defineCommand, RUN_FLAGS } from "../command-spec";
 import {
 	DETACH_TIMEOUT_SECONDS,
 	runDetached,
@@ -64,16 +68,7 @@ export const startCommand = defineCommand({
 				description: `With --wait / --warmed: give up after this long; 0 waits forever (default: ${DEFAULT_WAIT_SECONDS})`,
 				validate: validateTimeoutSeconds,
 			},
-			root: {
-				kind: "string",
-				value: "<path>",
-				description: "Checkout whose run to act on (default: this one)",
-			},
-			run: {
-				kind: "string",
-				value: "<session>",
-				description: "One run session from buncargo runs",
-			},
+			...RUN_FLAGS,
 			json: {
 				kind: "boolean",
 				description: "One JSON document on stdout",
@@ -128,17 +123,30 @@ export const startCommand = defineCommand({
 			profile: values.profile,
 			apps: positionals.length > 0 ? positionals : undefined,
 		};
+		let mode: StartJson["mode"] = "fresh";
 		let plan: StartPlan;
+		let liveRun: RunEntry | undefined;
 		try {
 			const location = requireConfigLocation(values.root ?? process.cwd());
 			plan = await loadStartPlan(location, request);
+			const liveRuns = runsThatCanStart(await findRunsByRoot(plan.root)).filter(
+				(run) => !values.run || run.sessionId === values.run,
+			);
+			if (liveRuns.length > 1) {
+				mode = "live";
+				throw new CliError(
+					`${liveRuns.length} runs of ${plan.root} are active; pass --run=<session>.`,
+					[`\`${cliName()} runs\` lists active sessions.`],
+				);
+			}
+			liveRun = liveRuns[0];
 		} catch (error) {
 			if (!json) throw error;
 			const cliError = toCliError(error);
 			return emitStartJson({
 				version: 1,
 				exitCode: START_EXIT.failed,
-				mode: "fresh",
+				mode,
 				pid: null,
 				...(values.profile ? { profile: values.profile } : {}),
 				apps: [],
@@ -146,29 +154,6 @@ export const startCommand = defineCommand({
 			});
 		}
 
-		const allRuns = (await findRunsByRoot(plan.root)).filter(
-			(run) => !values.run || run.sessionId === values.run,
-		);
-		const liveRuns = runsThatCanStart(allRuns);
-
-		if (liveRuns.length > 1) {
-			const bin = cliName();
-			const message = `${liveRuns.length} runs of ${plan.root} are active; pass --run=<session>.`;
-			const hints = [`\`${bin} runs\` lists active sessions.`];
-			if (json) {
-				return emitStartJson({
-					version: 1,
-					exitCode: START_EXIT.failed,
-					mode: "live",
-					pid: null,
-					apps: [],
-					failures: [plainFailure(message, hints)],
-				});
-			}
-			throw new CliError(message, hints);
-		}
-
-		const liveRun = liveRuns[0];
 		if (!liveRun) {
 			return startFreshRun({
 				root: plan.root,
@@ -220,14 +205,13 @@ async function addAppsToLiveRun(input: LiveStart): Promise<number> {
 		const row = latestByName.get(name);
 		if (!started) {
 			const status = row?.status ?? "stopped";
-			const down = status === "failed" || status === "stopped";
 			if (!json && row) {
 				const url = row.openUrl ? `  ${row.openUrl}` : "";
 				log.info(`${name} is already ${status}${url}`);
 			}
 			return {
 				name,
-				outcome: down ? "failed" : "already-running",
+				outcome: isAppDown(status) ? "failed" : "already-running",
 				status,
 				url: row?.openUrl || null,
 				loopbackUrl: row?.loopbackUrl || null,
@@ -295,10 +279,7 @@ async function startFreshRun(input: {
 		...(document.profile ? { profile: document.profile } : {}),
 		apps: document.apps.map((app) => ({
 			...app,
-			outcome:
-				app.status === "failed" || app.status === "stopped"
-					? "failed"
-					: "started",
+			outcome: isAppDown(app.status) ? "failed" : "started",
 		})),
 		...(document.failures.length > 0 ? { failures: document.failures } : {}),
 	});

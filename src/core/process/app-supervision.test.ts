@@ -10,21 +10,11 @@ import {
 } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
 import { canBindPort } from "./port-probe";
+import { workerApp } from "./supervised-app.testing";
 import { DEFAULT_STOP_GRACE_MS } from "./terminate";
 
 const tempDir = useTempDirs();
 
-const workerApp: SupervisedApp = {
-	optional: false,
-	worker: true,
-	checked: false,
-	attached: false,
-	port: undefined,
-	extraPorts: [],
-	graceMs: undefined,
-	stopDescendants: false,
-	startAfter: undefined,
-};
 const serverOn = (port: number): SupervisedApp => ({
 	...workerApp,
 	worker: false,
@@ -37,6 +27,30 @@ function child() {
 		detached: true,
 		stdio: "ignore",
 	});
+}
+
+/**
+ * A launcher that starts a detached server on `port`, runs `also`, and exits 0
+ * once the server has written its pid to `marker`. Returns how to spawn it.
+ */
+async function detachingLauncher(port: number, also = "") {
+	const root = tempDir("buncargo-detaching-");
+	const marker = join(root, "listener.pid");
+	await Bun.write(
+		join(root, "listener.ts"),
+		`Bun.serve({ port: ${port}, fetch: () => new Response("ok") }); await Bun.write(${JSON.stringify(marker)}, String(process.pid));`,
+	);
+	await Bun.write(
+		join(root, "launcher.ts"),
+		`import { spawn } from "node:child_process"; const app = spawn(process.execPath, ["listener.ts"], { detached: true, stdio: "ignore" }); app.unref(); ${also} while (!(await Bun.file(${JSON.stringify(marker)}).exists())) await Bun.sleep(10); process.exit(0);`,
+	);
+	const launch = () =>
+		spawn(process.execPath, ["launcher.ts"], {
+			cwd: root,
+			detached: true,
+			stdio: "ignore",
+		});
+	return { root, marker, launch };
 }
 
 it("keeps supervision alive across replacement of its last child", async () => {
@@ -84,11 +98,8 @@ it("never respawns a child when stop arrives while it is being retired", async (
 });
 
 it("adopts detached listeners after replacements and warns once per app", async () => {
-	const root = tempDir("buncargo-restart-detached-");
-	const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
-	const port = Number(probe.port);
-	probe.stop(true);
-	const marker = join(root, "ready");
+	const [port] = freePorts(1);
+	const { marker, launch } = await detachingLauncher(port);
 	const adopted: number[] = [];
 	const warnings: string[] = [];
 	const session = new AppSupervision(
@@ -101,22 +112,10 @@ it("adopts detached listeners after replacements and warns once per app", async 
 		},
 	);
 	try {
-		await Bun.write(
-			join(root, "listener.ts"),
-			`Bun.serve({ port: ${port}, fetch: () => new Response("ok") }); await Bun.write(${JSON.stringify(marker)}, "ready");`,
-		);
-		await Bun.write(
-			join(root, "parent.ts"),
-			`import { spawn } from "node:child_process"; const app = spawn(process.execPath, ["listener.ts"], { detached: true, stdio: "ignore" }); app.unref(); while (!(await Bun.file(${JSON.stringify(marker)}).exists())) await Bun.sleep(10);`,
-		);
 		await session.register("web", child());
 		session.setSpawner("web", async () => {
 			await rm(marker, { force: true });
-			return spawn(process.execPath, ["parent.ts"], {
-				cwd: root,
-				detached: true,
-				stdio: "ignore",
-			});
+			return launch();
 		});
 		for (const count of [1, 2]) {
 			await session.restart("web");
@@ -138,11 +137,11 @@ it("adopts detached listeners after replacements and warns once per app", async 
 it("runs concurrent restarts of one app one after another, coalescing a waiting one", async () => {
 	const session = new AppSupervision({ web: workerApp });
 	let spawned = 0;
+	// Only the replacements: the original child is not counted.
 	let live = 0;
 	let overlap = false;
 	try {
 		await session.register("web", child());
-		live = 1;
 		const watching = session.wait().catch(() => {});
 		session.setSpawner("web", async () => {
 			spawned++;
@@ -153,9 +152,6 @@ it("runs concurrent restarts of one app one after another, coalescing a waiting 
 			replacement.once("exit", () => live--);
 			return replacement;
 		});
-		const first = session;
-		// The original child is not tracked by `live`'s exit handler.
-		live = 0;
 		// Requests before the first has begun join it.
 		await Promise.all([session.restart("web"), session.restart("web")]);
 		expect(spawned).toBe(1);
@@ -165,7 +161,7 @@ it("runs concurrent restarts of one app one after another, coalescing a waiting 
 		await Promise.all([running, session.restart("web")]);
 		expect(spawned).toBe(3);
 		expect(overlap).toBe(false);
-		expect(first.controller.signal.aborted).toBe(false);
+		expect(session.controller.signal.aborted).toBe(false);
 		await session.stop();
 		await watching;
 	} finally {
@@ -174,8 +170,8 @@ it("runs concurrent restarts of one app one after another, coalescing a waiting 
 });
 
 // A restarted app reads its named URL from the routes registry as its config
-// loads, so the route `onRestart` claims back has to be there before it spawns.
-it("spawns the replacement only once what onRestart returned has settled", async () => {
+// loads, so the route `onPhase` claims back has to be there before it spawns.
+it("spawns the replacement only once what onPhase returned for `restarting` has settled", async () => {
 	let release = () => {};
 	let released = false;
 	const reclaimed = new Promise<void>((resolve) => {
@@ -325,11 +321,8 @@ it("parks an optional app whose replacement failed, and still stops by its pids"
 });
 
 it("stops a detached server whose launcher a restart retires mid-adoption", async () => {
-	const root = tempDir("buncargo-adopt-restart-");
-	const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
-	const port = Number(probe.port);
-	probe.stop(true);
-	const marker = join(root, "listener.pid");
+	const [port] = freePorts(1);
+	const { marker, launch } = await detachingLauncher(port);
 	const adopted: number[] = [];
 	const session = new AppSupervision(
 		{ web: serverOn(port) },
@@ -340,19 +333,7 @@ it("stops a detached server whose launcher a restart retires mid-adoption", asyn
 		},
 	);
 	try {
-		await Bun.write(
-			join(root, "listener.ts"),
-			`Bun.serve({ port: ${port}, fetch: () => new Response("ok") }); await Bun.write(${JSON.stringify(marker)}, String(process.pid));`,
-		);
-		await Bun.write(
-			join(root, "launcher.ts"),
-			`import { spawn } from "node:child_process"; const app = spawn(process.execPath, ["listener.ts"], { detached: true, stdio: "ignore" }); app.unref(); while (!(await Bun.file(${JSON.stringify(marker)}).exists())) await Bun.sleep(10);`,
-		);
-		const launcher = spawn(process.execPath, ["launcher.ts"], {
-			cwd: root,
-			detached: true,
-			stdio: "ignore",
-		});
+		const launcher = launch();
 		await session.register("web", launcher);
 		session.setSpawner("web", async () => child());
 		// Right after the supervisor starts looking for the server it left.
@@ -378,6 +359,42 @@ it("stops a detached server whose launcher a restart retires mid-adoption", asyn
 			if (listener > 1 && isProcessAlive(listener))
 				process.kill(listener, "SIGKILL");
 		}
+	}
+}, 15000);
+
+it("stops what is left of a launcher's group after the app's own grace", async () => {
+	const [port] = freePorts(1);
+	const { root, launch } = await detachingLauncher(
+		port,
+		'spawn(process.execPath, ["stubborn.ts"], { stdio: "ignore" }).unref();',
+	);
+	const stubbornPid = join(root, "stubborn.pid");
+	await Bun.write(
+		join(root, "stubborn.ts"),
+		`process.on("SIGTERM", () => {}); await Bun.write(${JSON.stringify(stubbornPid)}, String(process.pid)); setInterval(() => {}, 1000);`,
+	);
+	let adopted = false;
+	const session = new AppSupervision(
+		{ web: { ...serverOn(port), graceMs: 50 } },
+		{
+			onPhase: (_name, _life, _previous, event) => {
+				adopted ||= event.type === "adopted";
+			},
+		},
+	);
+	try {
+		await session.register("web", launch());
+		await until(async () => adopted && (await Bun.file(stubbornPid).exists()), {
+			what: "the adoption",
+			timeoutMs: 10_000,
+		});
+		const asked = performance.now();
+		await session.stop();
+		expect(performance.now() - asked).toBeLessThan(DEFAULT_STOP_GRACE_MS);
+		const pid = Number(await Bun.file(stubbornPid).text());
+		expect(isProcessAlive(pid)).toBe(false);
+	} finally {
+		await session.stop();
 	}
 }, 15000);
 
@@ -456,17 +473,9 @@ it("returns from stop once a child still exiting has let go of the app's extra p
 	}
 });
 
-it("clears what a stopDescendants app left when its process exits on its own", async () => {
-	const [port = 0, extra = 0] = freePorts(2);
-	// A CLI that dies on its own (killed, crashed): a worker in its group and
-	// a server in a group of its own both outlive it.
-	const worker = "setInterval(() => {}, 1000)";
-	const cli = `
-const { spawn } = require("node:child_process");
-const worker = spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], { stdio: "ignore" });
-console.log("worker " + worker.pid);
-setTimeout(() => process.exit(1), 300);
-`;
+/** A session with one `stopDescendants` app, and what it cleared and said. */
+function stopDescendantsApp() {
+	const [port, extra] = freePorts(2);
 	const notices: string[] = [];
 	const cleared: (readonly number[])[] = [];
 	const session = new AppSupervision(
@@ -487,6 +496,20 @@ setTimeout(() => process.exit(1), 300);
 			},
 		},
 	);
+	return { session, notices, cleared, port, extra };
+}
+
+it("clears what a stopDescendants app left when its process exits on its own", async () => {
+	// A CLI that dies on its own (killed, crashed): a worker in its group and
+	// a server in a group of its own both outlive it.
+	const worker = "setInterval(() => {}, 1000)";
+	const cli = `
+const { spawn } = require("node:child_process");
+const worker = spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], { stdio: "ignore" });
+console.log("worker " + worker.pid);
+setTimeout(() => process.exit(1), 300);
+`;
+	const { session, notices, cleared, port, extra } = stopDescendantsApp();
 	try {
 		const cliProcess = spawn(process.execPath, ["-e", cli], {
 			detached: true,
@@ -524,27 +547,7 @@ setTimeout(() => process.exit(1), 300);
 // `buncargo stop firebase` stops the suite's descendants itself, and this run
 // raced it to the same holders, then said the clean stop left them.
 it("clears after a stopDescendants app stopped with SIGTERM without a notice", async () => {
-	const [port = 0, extra = 0] = freePorts(2);
-	const notices: string[] = [];
-	const cleared: (readonly number[])[] = [];
-	const session = new AppSupervision(
-		{
-			firebase: {
-				...serverOn(port),
-				checked: false,
-				extraPorts: [extra],
-				stopDescendants: true,
-			},
-		},
-		{
-			keepOthersOnFailure: true,
-			onNotice: (_name, text) => notices.push(text),
-			clearLeftovers: async (ports) => {
-				cleared.push(ports);
-				return [extra];
-			},
-		},
-	);
+	const { session, notices, cleared, port, extra } = stopDescendantsApp();
 	try {
 		const cliProcess = spawn(
 			process.execPath,

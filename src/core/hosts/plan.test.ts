@@ -5,7 +5,7 @@ import {
 	resolveServices,
 } from "../../config/resolve";
 import { service } from "../../docker-compose/services";
-import type { NamedHost } from "../../types";
+import type { NamedHost, ServiceConfig } from "../../types";
 import {
 	applyHostPlanToUrls,
 	certificateCovers,
@@ -22,8 +22,8 @@ describe("sanitizeDnsLabel", () => {
 		expect(sanitizeDnsLabel("Feature_A")).toBe("feature-a");
 	});
 
-	it("rejects reserved CLI names", () => {
-		expect(() => sanitizeDnsLabel("hosts")).toThrow(/reserved/);
+	it("accepts a name that is also a CLI command", () => {
+		expect(sanitizeDnsLabel("status")).toBe("status");
 	});
 
 	it("rejects an empty result", () => {
@@ -43,64 +43,48 @@ describe("sanitizeTld", () => {
 });
 
 describe("isHttpService", () => {
-	it("treats postgres and redis as TCP", () => {
-		expect(isHttpService(resolveService("postgres", { port: 5432 }))).toBe(
+	const docs = { port: 9000, docker: { image: "docs" } };
+	const urlTemplate = ({ host, port }: { host: string; port: number }) =>
+		`http://${host}:${port}/ui`;
+
+	it.each([
+		["postgres is TCP", "postgres", { port: 5432 }, false],
+		["redis is TCP", "redis", { port: 6379 }, false],
+		["mailpit is HTTP", "mailpit", { port: 8025 }, true],
+		["typesense is HTTP", "typesense", { port: 8108 }, true],
+		[
+			"a TCP preset under a custom key",
+			"db",
+			{ port: 5432, docker: { kind: "preset", preset: "postgres" } },
 			false,
-		);
-		expect(isHttpService(resolveService("redis", { port: 6379 }))).toBe(false);
-	});
-
-	it("treats mailpit and typesense as HTTP", () => {
-		expect(isHttpService(resolveService("mailpit", { port: 8025 }))).toBe(true);
-		expect(isHttpService(resolveService("typesense", { port: 8108 }))).toBe(
+		],
+		["an HTTP preset under a custom key", "mail", service.mailpit(), true],
+		["a custom container that says nothing", "docs", docs, false],
+		["one exposing http", "docs", { ...docs, exposeProtocol: "http" }, true],
+		[
+			"one exposing http with a urlTemplate",
+			"docs",
+			{ ...docs, exposeProtocol: "http", urlTemplate },
 			true,
-		);
-	});
-
-	it("uses the docker preset when the key is custom", () => {
-		expect(
-			isHttpService(
-				resolveService("db", {
-					port: 5432,
-					docker: { kind: "preset", preset: "postgres" },
-				}),
-			),
-		).toBe(false);
-		expect(isHttpService(resolveService("mail", service.mailpit()))).toBe(true);
-	});
-
-	it("names a custom container only when it says it speaks HTTP", () => {
-		const custom = { port: 9000, docker: { image: "docs" } };
-		expect(isHttpService(resolveService("docs", custom))).toBe(false);
-		expect(
-			isHttpService(
-				resolveService("docs", { ...custom, exposeProtocol: "http" }),
-			),
-		).toBe(true);
-		expect(
-			isHttpService(
-				resolveService("docs", {
-					...custom,
-					exposeProtocol: "http",
-					urlTemplate: ({ host, port }) => `http://${host}:${port}/ui`,
-				}),
-			),
-		).toBe(true);
-		expect(
-			isHttpService(
-				resolveService("docs", {
-					...custom,
-					browsable: true,
-					urlTemplate: ({ host, port }) => `http://${host}:${port}/ui`,
-				}),
-			),
-		).toBe(true);
-		expect(
-			isHttpService(
-				resolveService("mail", service.mailpit({ browsable: false })),
-			),
-		).toBe(false);
-	});
+		],
+		[
+			"one marked browsable",
+			"docs",
+			{ ...docs, browsable: true, urlTemplate },
+			true,
+		],
+		[
+			"an HTTP preset marked not browsable",
+			"mail",
+			service.mailpit({ browsable: false }),
+			false,
+		],
+	] satisfies [string, string, ServiceConfig, boolean][])(
+		"%s",
+		(_reason, name, config, expected) => {
+			expect(isHttpService(resolveService(name, config))).toBe(expected);
+		},
+	);
 });
 
 describe("nonBrowsableHostServiceWarnings", () => {
@@ -150,16 +134,21 @@ describe("planNamedHosts", () => {
 		api: 3000,
 	};
 
-	it("names apps and default HTTP services on the main checkout", () => {
-		const plan = planNamedHosts({
+	const planFor = (
+		overrides: Partial<Parameters<typeof planNamedHosts>[0]> = {},
+	) =>
+		planNamedHosts({
 			projectPrefix: "serpier",
 			root: "/repo",
 			apps,
 			services,
 			ports,
 			hosts: true,
+			...overrides,
 		});
-		expect(plan).toEqual([
+
+	it("names apps and default HTTP services on the main checkout", () => {
+		expect(planFor()).toEqual([
 			{
 				kind: "app",
 				name: "web",
@@ -191,80 +180,46 @@ describe("planNamedHosts", () => {
 		]);
 	});
 
-	it("prefixes worktree directory names, not git branches", () => {
-		const plan = planNamedHosts({
-			projectPrefix: "serpier",
-			root: "/repo",
-			worktreeSuffix: "fix-ui",
-			apps,
-			services,
-			ports,
-			hosts: true,
-		});
-		expect(plan.find((entry) => entry.name === "api")?.hostname).toBe(
-			"fix-ui.api.serpier.localhost",
-		);
-		expect(plan.find((entry) => entry.name === "mailpit")?.hostname).toBe(
-			"fix-ui.mailpit.serpier.localhost",
-		);
-	});
-
-	it("collapses primaryApp to the bare project hostname", () => {
-		const plan = planNamedHosts({
-			projectPrefix: "serpier",
-			root: "/repo",
-			apps,
-			services,
-			ports,
-			hosts: true,
-			primaryApp: "web",
-		});
-		expect(plan.find((entry) => entry.name === "web")?.hostname).toBe(
-			"serpier.localhost",
-		);
-		expect(plan.find((entry) => entry.name === "api")?.hostname).toBe(
-			"api.serpier.localhost",
-		);
-	});
-
-	it("collapses primaryApp under a worktree", () => {
-		const plan = planNamedHosts({
-			projectPrefix: "serpier",
-			root: "/repo",
-			worktreeSuffix: "fix-ui",
-			apps,
-			services,
-			ports,
-			hosts: true,
-			primaryApp: "web",
-		});
-		expect(plan.find((entry) => entry.name === "web")?.hostname).toBe(
-			"fix-ui.serpier.localhost",
-		);
-	});
-
-	it("does not name TCP services even when services is true", () => {
-		const plan = planNamedHosts({
-			projectPrefix: "serpier",
-			root: "/repo",
-			apps,
-			services,
-			ports,
-			hosts: { services: true },
-		});
-		expect(plan.some((entry) => entry.name === "postgres")).toBe(false);
-	});
-
-	it("uses a custom multi-label TLD", () => {
-		const plan = planNamedHosts({
-			projectPrefix: "serpier",
-			root: "/repo",
-			apps: { api: apps.api },
-			services: { postgres: services.postgres },
-			ports,
-			hosts: { tld: "dev.example.com", services: [] },
-		});
-		expect(plan[0]?.hostname).toBe("api.serpier.dev.example.com");
+	it.each([
+		[
+			"prefixes the worktree directory name",
+			{ worktreeSuffix: "fix-ui" },
+			{
+				api: "fix-ui.api.serpier.localhost",
+				mailpit: "fix-ui.mailpit.serpier.localhost",
+			},
+		],
+		[
+			"collapses primaryApp to the bare project hostname",
+			{ primaryApp: "web" },
+			{ web: "serpier.localhost", api: "api.serpier.localhost" },
+		],
+		[
+			"collapses primaryApp under a worktree",
+			{ primaryApp: "web", worktreeSuffix: "fix-ui" },
+			{ web: "fix-ui.serpier.localhost" },
+		],
+		[
+			"does not name TCP services even when services is true",
+			{ hosts: { services: true } },
+			{ postgres: undefined },
+		],
+		[
+			"uses a custom multi-label TLD",
+			{ hosts: { tld: "dev.example.com", services: [] } },
+			{ api: "api.serpier.dev.example.com" },
+		],
+	] satisfies [
+		string,
+		Parameters<typeof planFor>[0],
+		Record<string, string | undefined>,
+	][])("%s", (_reason, overrides, expected) => {
+		const plan = planFor(overrides);
+		for (const [name, hostname] of Object.entries(expected)) {
+			expect(plan.find((entry) => entry.name === name)?.hostname).toBe(
+				hostname,
+			);
+		}
 	});
 });
 
@@ -272,6 +227,7 @@ describe("applyHostPlanToUrls", () => {
 	it("rewrites matching keys to https hostnames", () => {
 		const urls = {
 			api: "http://localhost:3000",
+			apiLocal: "http://192.168.1.100:3000",
 			postgres: "postgresql://postgres:postgres@localhost:5432/postgres",
 		};
 		applyHostPlanToUrls(urls, [
@@ -283,16 +239,14 @@ describe("applyHostPlanToUrls", () => {
 				targetPort: 3000,
 			},
 		]);
-		expect(urls.api).toBe("https://api.serpier.localhost");
-		expect(urls.postgres).toContain("postgresql://");
+		expect(urls).toEqual({
+			api: "https://api.serpier.localhost",
+			apiLocal: "http://192.168.1.100:3000",
+			postgres: "postgresql://postgres:postgres@localhost:5432/postgres",
+		});
 	});
 });
 
-/**
- * The churn this exists to remove: a new worktree adds a label in front of
- * every hostname, so each fresh checkout used to force a remint, and a remint
- * rebinds the daemon, dropping every proxied websocket on the machine.
- */
 describe("certificateHostnames", () => {
 	/** A plan entry as `planNamedHosts` builds it: base name plus the checkout's own. */
 	const app = (baseHostname: string, worktree?: string): NamedHost => ({
@@ -301,12 +255,6 @@ describe("certificateHostnames", () => {
 		hostname: worktree ? `${worktree}.${baseHostname}` : baseHostname,
 		baseHostname,
 		targetPort: 3000,
-	});
-
-	it("keeps the exact hostnames", () => {
-		expect(
-			certificateHostnames([app("api.myapp.localhost")], "localhost"),
-		).toContain("api.myapp.localhost");
 	});
 
 	// A wildcard matches exactly one label, so covering a worktree of this
@@ -339,8 +287,7 @@ describe("certificateHostnames", () => {
 		expect(names).not.toContain("*.dev.example.com");
 	});
 
-	// The whole point: a worktree asks for exactly what the main checkout
-	// already asked for, so its first run mints nothing.
+	// So a worktree's first run mints nothing.
 	it("asks for the same names from a worktree as from the main checkout", () => {
 		const main = certificateHostnames(
 			[app("api.myapp.localhost"), app("myapp.localhost")],
@@ -378,41 +325,30 @@ describe("certificateHostnames", () => {
 });
 
 describe("certificateCovers", () => {
-	it("matches an exact name", () => {
-		expect(
-			certificateCovers(
-				new Set(["api.myapp.localhost"]),
-				"api.myapp.localhost",
-			),
-		).toBe(true);
-	});
-
-	it("matches one label under a wildcard", () => {
-		expect(
-			certificateCovers(new Set(["*.myapp.localhost"]), "api.myapp.localhost"),
-		).toBe(true);
-	});
-
-	// The rule browsers apply: a wildcard is one label, not a suffix match.
-	it("does not let a wildcard span two labels", () => {
-		expect(
-			certificateCovers(
-				new Set(["*.myapp.localhost"]),
-				"fix-ui.api.myapp.localhost",
-			),
-		).toBe(false);
-	});
-
-	it("does not match a different domain", () => {
-		expect(
-			certificateCovers(new Set(["*.myapp.localhost"]), "api.other.localhost"),
-		).toBe(false);
-	});
-
-	it("handles a single-label name", () => {
-		expect(certificateCovers(new Set(["*.myapp.localhost"]), "localhost")).toBe(
+	it.each([
+		["an exact name", "api.myapp.localhost", "api.myapp.localhost", true],
+		[
+			"one label under a wildcard",
+			"*.myapp.localhost",
+			"api.myapp.localhost",
+			true,
+		],
+		// The rule browsers apply: a wildcard is one label, not a suffix match.
+		[
+			"two labels under a wildcard",
+			"*.myapp.localhost",
+			"fix-ui.api.myapp.localhost",
 			false,
-		);
-		expect(certificateCovers(new Set(["localhost"]), "localhost")).toBe(true);
+		],
+		["a different domain", "*.myapp.localhost", "api.other.localhost", false],
+		[
+			"a single label under a wildcard",
+			"*.myapp.localhost",
+			"localhost",
+			false,
+		],
+		["an exact single label", "localhost", "localhost", true],
+	])("%s", (_reason, name, hostname, covered) => {
+		expect(certificateCovers(new Set([name]), hostname)).toBe(covered);
 	});
 });

@@ -1,14 +1,15 @@
 import { existsSync } from "node:fs";
-import { isDefined, startTimer, typedSwitch, typedSwitchGroup } from "hanzio";
+import { isDefined, typedSwitch, typedSwitchGroup } from "hanzio";
 import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import {
 	ContainerRuntimeUnavailableError,
 	type EnsureRuntimeOptions,
 	type RuntimeAvailability,
 } from "../container-runtime/types";
-import { abortableSleep, remainingTime } from "../core/deadline";
+import { abortableSleep, pollUntil, remainingTime } from "../core/deadline";
+import { stopRecorded } from "../core/process/descendants";
 import { execAsync, runSync } from "../core/process/exec";
-import { isProcessAlive } from "../core/process/lifecycle";
+import { readProcessIdentitiesAsync } from "../core/process-identity";
 import { confirm, isInteractive } from "../core/prompt";
 import { formatDone, formatStep, formatWait } from "../core/style";
 import { lookupOnPath } from "../core/tool-binary";
@@ -85,16 +86,10 @@ export function installedDockerRuntime(
 }
 
 /**
- * Which runtime the current `docker context` talks to.
- *
- * The context names the daemon the CLI uses, so it wins over which apps are
- * installed: a Mac with OrbStack installed but `desktop-linux` selected runs
- * Docker Desktop, and guessing OrbStack would open the wrong app and skip
- * Desktop's hang detection. Installed apps only guess for a context that
- * names nothing (`default`, or one that could not be read). On Linux that
- * context is Docker's own engine whatever else is on PATH: a CI image with
- * podman installed still runs the engine, which nothing here can or should
- * start.
+ * Which runtime the current `docker context` talks to. Installed apps only
+ * guess for a context that names nothing (`default`, or unreadable): a Mac with
+ * OrbStack installed may run Docker Desktop. On Linux such a context is
+ * Docker's own engine whatever else is on PATH.
  */
 export function runtimeFromContext(
 	context: string,
@@ -355,45 +350,25 @@ function youngestUptimeMs(pids: readonly number[]): number | undefined {
 	return ages.length > 0 ? Math.min(...ages) : undefined;
 }
 
-/** A cold Docker Desktop start takes about 65 s on a loaded machine; this is well past it. */
-export const DESKTOP_COLD_START_MS = 150_000;
-
 /**
- * Whether a Docker Desktop that runs without answering is hung rather than
- * starting. Killing one that is starting hard-stops every checkout's
- * containers for nothing, so only a process past a cold start counts.
+ * How long Docker Desktop must have run without answering to count as hung: a
+ * cold start takes about 65 s on a loaded machine, and killing one that is
+ * starting stops every checkout's containers for nothing.
  */
-export function isDockerDesktopHung(uptimeMs: number): boolean {
-	return uptimeMs >= DESKTOP_COLD_START_MS;
-}
+const DESKTOP_COLD_START_MS = 150_000;
+
+/** How long Docker Desktop's processes get to end on SIGTERM. */
+const DESKTOP_STOP_GRACE_MS = 10_000;
 
 /**
- * End Docker Desktop's processes and start it again. Only the pids just
- * listed for this user, by pid; a quit request leaves the backend alive in
- * exactly the state this is for, so SIGTERM gets a few seconds before
- * SIGKILL.
+ * End these Docker Desktop processes and start it again. By signal: a quit
+ * request leaves the backend alive in exactly the state this is for.
  */
 async function forceRestartDockerDesktop(
-	pids: readonly number[],
+	processes: ReadonlyMap<number, string>,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const signalAll = (name: NodeJS.Signals) => {
-		for (const pid of pids) {
-			try {
-				process.kill(pid, name);
-			} catch {
-				// Already gone.
-			}
-		}
-	};
-
-	signalAll("SIGTERM");
-	const deadline = performance.now() + 10_000;
-	while (pids.some(isProcessAlive) && remainingTime(deadline) > 0) {
-		await abortableSleep(250, signal);
-	}
-
-	signalAll("SIGKILL");
+	await stopRecorded(processes, { graceMs: DESKTOP_STOP_GRACE_MS, signal });
 	await abortableSleep(1000, signal);
 
 	// `open` returns before the app is up; the caller waits for the daemon.
@@ -443,9 +418,7 @@ export async function ensureDockerRunning(
 	const first = await probe(deadline);
 	if (first.ok) return;
 
-	// No binary to run: starting a runtime or polling cannot change that, and
-	// a Mac with OrbStack installed but its `docker` off PATH would otherwise
-	// open OrbStack and wait out the whole deadline.
+	// Starting a runtime or waiting cannot make a missing binary appear.
 	if (first.status === "notFound") throw dockerBinaryMissingError(binary);
 
 	const context = await runDockerAsync(binary, CONTEXT_ARGS, {
@@ -471,24 +444,23 @@ export async function ensureDockerRunning(
 		(options.startCommand ? ["sh", "-c", options.startCommand] : undefined);
 	const starts = autoStart && startCommand !== undefined;
 
-	// In CI, `autoStart` defaults to false so a run waits for a runner's daemon
-	// that is still coming up or transiently busy. When a config sets
-	// `docker.autoStart: true` for local macOS developers, a Linux `docker-engine`
-	// CI runner has no start command, so it also waits rather than failing at
-	// once. Locally, `--no-docker-autostart` wants the answer now, not in 90
-	// seconds, and so does a runtime nothing here can start (the Linux engine).
+	// CI waits for a runner's daemon that is still coming up, also with
+	// `docker.autoStart: true` on an engine nothing here can start. Locally
+	// nobody will start it, so the answer comes now, not after the timeout.
 	if (!starts && !ci) {
 		throw pidsBefore.length > 0
 			? unresponsiveDockerError(pidsBefore)
 			: notRunningError(runtime);
 	}
 
-	if (starts && verbose) {
+	if (verbose) {
 		const startMessage =
 			pidsBefore.length > 0
 				? "🐳 Docker Desktop is running but not answering yet. Waiting..."
 				: `🐳 Docker is not running. Starting ${runtime}...`;
-		console.log(formatStep(startMessage));
+		console.log(
+			starts ? formatStep(startMessage) : formatWait("Waiting for Docker..."),
+		);
 	}
 
 	if (starts && pidsBefore.length === 0 && remainingTime(deadline) > 0) {
@@ -506,21 +478,13 @@ export async function ensureDockerRunning(
 	}
 
 	const waitUntil = async (until: number) => {
-		const elapsed = startTimer();
-		while (remainingTime(until) > 0) {
-			signal?.throwIfAborted();
-			if ((await probe(until)).ok) {
-				if (verbose) console.log(formatDone("Docker is ready"));
-				return true;
-			}
-
-			await abortableSleep(Math.min(1000, remainingTime(until)), signal);
-			if (verbose) {
-				const waited = Math.round(elapsed() / 1000);
-				console.log(formatWait(`Waiting for Docker... (${waited}s)`));
-			}
-		}
-		return false;
+		const ready = await pollUntil(async () => (await probe(until)).ok, {
+			timeoutMs: remainingTime(until),
+			intervalMs: 1000,
+			signal,
+		});
+		if (ready && verbose) console.log(formatDone("Docker is ready"));
+		return ready;
 	};
 
 	// The full wait first: a Desktop that is still starting answers inside it.
@@ -534,7 +498,7 @@ export async function ensureDockerRunning(
 	}
 
 	const uptimeMs = youngestUptimeMs(stillRunning);
-	if (uptimeMs === undefined || !isDockerDesktopHung(uptimeMs)) {
+	if (uptimeMs === undefined || uptimeMs < DESKTOP_COLD_START_MS) {
 		throw new DockerUnavailableError(
 			"docker-desktop",
 			"Give it a minute, then run `buncargo doctor --fix` again.",
@@ -542,6 +506,8 @@ export async function ensureDockerRunning(
 		);
 	}
 
+	// Read before the question: a pid may name another process by the answer.
+	const processes = await readProcessIdentitiesAsync(stillRunning, signal);
 	const upSeconds = Math.round(uptimeMs / 1000);
 	const warning = `Docker Desktop (pid ${stillRunning.join(", ")}) has run for ${upSeconds}s without answering. Force-restarting it stops every container on this machine, every checkout's; volumes are kept.`;
 
@@ -556,9 +522,8 @@ export async function ensureDockerRunning(
 	if (!confirmed) throw unresponsiveDockerError(stillRunning);
 
 	if (verbose) console.log(formatStep(`🐳 ${warning} Restarting it...`));
-	await forceRestartDockerDesktop(stillRunning, signal);
+	await forceRestartDockerDesktop(processes, signal);
 
 	if (await waitUntil(performance.now() + RESTART_TIMEOUT_MS)) return;
-	signal?.throwIfAborted();
 	throw notRunningError(runtime);
 }

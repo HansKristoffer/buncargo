@@ -1,11 +1,9 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { CONFIG_FILENAMES, findMatchingUserConfig } from "../core/git-remote";
+import { findMatchingUserConfig, findRootConfigFile } from "../core/git-remote";
 import { findMonorepoRoot } from "../core/ports";
 import { configPathOverride } from "../core/runtime-flags";
 import { getUserConfigsDir, isPathInside } from "../core/state-paths";
-
-export const CONFIG_FILES: readonly string[] = CONFIG_FILENAMES;
 
 export interface ResolvedConfigLocation {
 	/** Canonical path of the config file to import. */
@@ -30,11 +28,6 @@ export interface ResolveConfigOptions {
 	 * Default `true`; pass `false` when `startDir` is already a resolved root.
 	 */
 	readonly walkUp?: boolean;
-}
-
-/** The config file's name directly in `root`, without walking up. */
-export function findRootConfigFile(root: string): string | null {
-	return CONFIG_FILES.find((file) => existsSync(join(root, file))) ?? null;
 }
 
 /** The nearest in-repo config file at or above `startDir` (only in it without `walkUp`), or null. */
@@ -112,18 +105,8 @@ export function requireConfigLocation(
 	const location = resolveConfigLocation(startDir, options);
 	if (!location) {
 		throw new Error(
-			"No config file found. Create dev.config.ts with: export default defineDevConfig({ ... })",
+			"No config file found. Run this inside a checkout with a dev.config.ts, or create one with: export default defineDevConfig({ ... })",
 		);
 	}
 	return location;
-}
-
-/**
- * The checkout a command run from `startDir` belongs to, as `loadDevEnv`
- * resolves it: symlinks resolved, honoring `--config`, `BUNCARGO_CONFIG`,
- * in-repo `dev.config.*`, and `~/.buncargo/configs/`. Undefined outside any
- * configured checkout.
- */
-export function findCheckoutRoot(startDir: string): string | undefined {
-	return resolveConfigLocation(startDir)?.root;
 }

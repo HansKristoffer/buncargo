@@ -18,13 +18,13 @@ import {
 	reusedSummary,
 	treeFingerprint,
 } from "../core/check-passes";
+import { findRootConfigFile } from "../core/git-remote";
 import {
 	detectPackageManager,
 	findLockfile,
 	type PackageJson,
 	readPackageJson,
 } from "../core/package-manager";
-import { findRootConfigFile } from "../loader/find-config-file";
 import { selectChangedWorkspaces, workspaceGraph } from "./changed";
 import {
 	type CheckOutcome,
@@ -285,11 +285,7 @@ function logOutcome(label: string, outcome: CheckOutcome): void {
  *
  * @example
  * ```typescript
- * const result = await runWorkspaceTypecheck({ verbose: true })
- * if (!result.success) {
- *   console.error('Typecheck failed')
- *   process.exit(1)
- * }
+ * const { success } = await runWorkspaceTypecheck()
  * ```
  */
 export async function runWorkspaceTypecheck(

@@ -1,68 +1,48 @@
 import { isRecord, safeJsonParse, toArray } from "hanzio";
-import { cliFailure } from "../container-runtime/runtime-cli";
+import {
+	cliFailure,
+	type RuntimeCliResult,
+} from "../container-runtime/runtime-cli";
 import type { BuncargoVolume } from "../types";
-import type { AppleContainerCli } from "./cli";
+import { type AppleContainerCli, isMissingResourceMessage } from "./cli";
 
 /**
- * Apple `container` volumes, for `buncargo prune`.
- *
- * Apple records no Compose project on a volume, and its names are
- * `<project>-<volume>` with project names that themselves contain dashes, so
- * a name cannot be split back into the two reliably. These therefore arrive
- * with no `project`, and prune reports them as unattributable rather than
- * guessing which checkout they belong to.
- *
- * Its `volume ls` output shape has moved between releases like the rest of
- * this CLI, so both the JSON and the plain-table forms are accepted.
+ * Apple records no project on a volume, and `<project>-<volume>` cannot be
+ * split back where both hold dashes. So these carry no `project`, and prune
+ * reports them as unattributable rather than guess whose they are.
  */
-function parseAppleVolumeNames(stdout: string): string[] {
-	const trimmed = stdout.trim();
-	if (!trimmed) return [];
-
-	const parsed = safeJsonParse(trimmed);
-	if (parsed.ok) {
-		const names = toArray(parsed.data).flatMap((entry) => {
-			if (typeof entry === "string") return [entry];
-			if (!isRecord(entry)) return [];
-			const name = entry.name ?? entry.Name ?? entry.id;
-			return typeof name === "string" && name ? [name] : [];
-		});
-		if (names.length > 0) return names;
-	}
-
-	// Not JSON, or JSON with no names: fall through to the table form.
-	return trimmed
-		.split("\n")
-		.slice(1) // a header row
-		.map((line) => line.trim().split(/\s+/)[0] ?? "")
-		.filter(Boolean);
-}
-
 export async function listAppleVolumes(
 	cli: AppleContainerCli,
 ): Promise<BuncargoVolume[]> {
 	const result = await cli.runAsync(["volume", "ls", "--format", "json"]);
 	if (!result.ok) throw new Error(cliFailure(result, "container volume ls"));
 
-	return parseAppleVolumeNames(result.stdout).map((name) => ({
-		name,
-		runtime: "apple" as const,
-	}));
+	const parsed = safeJsonParse(result.stdout);
+	if (!parsed.ok) {
+		throw new Error("container volume ls printed something not JSON");
+	}
+
+	return toArray(parsed.data)
+		.filter(isRecord)
+		.map((entry) => entry.id ?? entry.name)
+		.filter((name) => typeof name === "string")
+		.map((name) => ({ name, runtime: "apple" as const }));
 }
 
-export async function removeAppleVolumes(
-	cli: AppleContainerCli,
+/** Try every volume through `run`; one that is gone already counts as removed. */
+export async function deleteAppleVolumes(
+	run: (args: string[]) => Promise<RuntimeCliResult>,
 	names: string[],
 ): Promise<{ name: string; error: string }[]> {
 	const failures: { name: string; error: string }[] = [];
 	for (const name of names) {
-		const result = await cli.runAsync(["volume", "delete", name]);
-		if (!result.ok) {
-			failures.push({
-				name,
-				error: result.stderr.trim() || `container volume delete ${name} failed`,
-			});
-		}
+		const result = await run(["volume", "delete", name]);
+		if (result.ok || isMissingResourceMessage(result.stderr)) continue;
+		failures.push({
+			name,
+			error: cliFailure(result, `container volume delete ${name}`),
+		});
 	}
+
 	return failures;
 }

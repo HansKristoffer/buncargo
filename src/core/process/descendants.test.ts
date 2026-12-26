@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Clock } from "../clock";
+import { steppedClock } from "../test-env.testing";
 import { type DescendantDeps, Descendants } from "./descendants";
 import { isProcessAlive } from "./lifecycle";
 import { terminateOwnedProcess } from "./terminate";
@@ -60,19 +60,6 @@ describe("terminateOwnedProcess with descendants", () => {
 		}
 	});
 });
-
-/** A clock that jumps ahead instead of waiting. */
-function steppedClock(): Clock {
-	let at = 0;
-	return {
-		now: () => at,
-		setTimer(fire, ms) {
-			at += ms;
-			queueMicrotask(fire);
-			return () => {};
-		},
-	};
-}
 
 describe("Descendants", () => {
 	/** A process table the test edits, and the signals sent into it. */

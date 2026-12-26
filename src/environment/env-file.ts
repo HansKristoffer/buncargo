@@ -1,22 +1,18 @@
 /**
  * Keep a repo's dotenv pointing at the ports buncargo actually bound.
  *
- * buncargo injects the right values into the processes it spawns, but `bun test`,
- * an ad-hoc `bun run`, Playwright and GUI clients read `.env` from disk. The port
- * offset is a hash of the project name and shifts again per worktree, so a
- * hand-written `localhost:5432` is stale by construction.
+ * `bun test`, an ad-hoc `bun run`, Playwright and GUI clients read `.env` from
+ * disk, and a hand-written `localhost:5432` is wrong in every worktree but one.
  *
- * The file stays the repo's contract: this only ever rewrites the value of a key
- * that is already there, and only when that value looks like something buncargo
- * owns. A deliberate override, such as a cloned remote database or a shared
- * staging service, survives untouched.
+ * Only ever rewrites a key already in the file whose value looks like
+ * buncargo's: a cloned remote database or shared staging service survives.
  */
 
-import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { toArray } from "hanzio";
 import { buildSharedEnvValues, stringifyEnvValues } from "../core/env";
 import type { PortMap, UrlMap } from "../core/ports";
-import { isMissingFile, writeFileAtomic } from "../core/registry-file";
+import { readIfPresent, writeFileAtomic } from "../core/registry-file";
 import type { EnvFileOption, EnvFileOptions, ResolvedService } from "../types";
 
 /** `.env` line: optional `export`, a key, `=`, then the value. */
@@ -63,13 +59,12 @@ export function rewriteEnvValues(
 			if (!match) return line;
 
 			const [, prefix, key, separator, value, newline] = match;
-			if (key === undefined) return line;
 
 			const replacement = updates[key];
 			if (
 				replacement === undefined ||
 				replacement === value ||
-				!isReplaceableEnvValue(value ?? "")
+				!isReplaceableEnvValue(value)
 			) {
 				return line;
 			}
@@ -108,34 +103,15 @@ export function buildEnvFileUpdates(input: {
 	);
 }
 
-type NormalizedEnvFileOptions = Required<Pick<EnvFileOptions, "path">> &
-	EnvFileOptions;
-
-function normalizeEnvFileEntry(
-	entry: string | EnvFileOptions,
-): NormalizedEnvFileOptions {
-	if (typeof entry === "string") return { path: entry };
-	return { ...entry, path: entry.path ?? ".env" };
-}
-
 /** Normalize {@link EnvFileOption} into the ordered list of dotenv targets to sync. */
 function resolveEnvFileList(
 	envFile: EnvFileOption | undefined,
-): NormalizedEnvFileOptions[] {
+): EnvFileOptions[] {
 	if (!envFile) return [];
-	if (envFile === true) return [{ path: ".env" }];
-	if (Array.isArray(envFile)) return envFile.map(normalizeEnvFileEntry);
-	return [normalizeEnvFileEntry(envFile as string | EnvFileOptions)];
-}
-
-/** A file's text, or undefined when there is no such file. */
-async function readIfPresent(path: string): Promise<string | undefined> {
-	try {
-		return await readFile(path, "utf-8");
-	} catch (error) {
-		if (isMissingFile(error)) return undefined;
-		throw error;
-	}
+	if (envFile === true) return [{}];
+	return toArray(envFile).map((entry) =>
+		typeof entry === "string" ? { path: entry } : entry,
+	);
 }
 
 export interface EnvFileSyncResult {
@@ -150,7 +126,7 @@ export interface EnvFileSyncResult {
 }
 
 async function syncOneEnvFile(
-	options: NormalizedEnvFileOptions,
+	options: EnvFileOptions,
 	input: {
 		root: string;
 		ports: PortMap;
@@ -158,7 +134,7 @@ async function syncOneEnvFile(
 		baseUpdates: Record<string, string>;
 	},
 ): Promise<EnvFileSyncResult> {
-	const path = resolve(input.root, options.path);
+	const path = resolve(input.root, options.path ?? ".env");
 	let contents = await readIfPresent(path);
 	const created = contents === undefined;
 	// Never conjure a dotenv the repo did not ask for.

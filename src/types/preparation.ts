@@ -1,16 +1,13 @@
-import type { AppConfig, SecretsScopeInput } from "./app";
+import type { AnyApps, SecretsScopeInput } from "./app";
 import type { ConfigEnvVarNames } from "./computed";
 import type { DevEnvironment } from "./environment";
 import type { ExecResult, HookContext } from "./hooks";
-import type { ServiceConfig } from "./service";
+import type { AnyServices } from "./service";
 
 /** Prisma settings (`prisma`). */
 export interface PrismaConfig<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 > {
 	/** Working directory where prisma schema lives (relative to monorepo root). Default: 'packages/prisma' */
 	cwd?: string;
@@ -28,17 +25,12 @@ export interface PrismaConfig<
 	/** Configured service key for the database. Default: 'postgres' */
 	service?: Extract<keyof TServices, string>;
 	/**
-	 * Environment variable name for the database URL. Default: 'DATABASE_URL'
-	 *
-	 * A list sets every name to the checkout's URL, for a `prisma.config.ts`
-	 * that also reads a direct URL (`["DATABASE_URL", "DATABASE_URL_DIRECT"]`).
-	 * The first is the one buncargo reads the URL from; the rest need not be
-	 * declared.
-	 *
-	 * Deliberately not keyed on the `env` overlay: that would make `DevConfig`
-	 * invariant in its overlay type, so a narrowly typed config could no longer
-	 * be handed to anything expecting the widened one.
+	 * Environment variable name for the database URL. Default: 'DATABASE_URL'.
+	 * A list sets every name to the checkout's URL, for a `prisma.config.ts` that
+	 * also reads a direct URL; buncargo reads the URL from the first.
 	 */
+	// Not keyed on the `env` overlay: that would make `DevConfig` invariant in
+	// its overlay type, and a narrowly typed config unassignable to a wide one.
 	urlEnvVar?:
 		| ConfigEnvVarNames<TServices, TApps>
 		| readonly [ConfigEnvVarNames<TServices, TApps>, ...string[]];
@@ -160,11 +152,8 @@ export type PrismaNewMigrationResult =
 
 /** A migration command, run once the containers are ready. */
 export interface MigrationConfig<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 > {
 	/** Run only when all prerequisites are selected. Unset runs with any selected service. */
 	requiredServices?: readonly string[];
@@ -186,40 +175,27 @@ export interface MigrationConfig<
 }
 
 /** Helpers `seed.check` receives. */
-export interface SeedCheckHelpers<
-	TServices extends Record<string, ServiceConfig>,
-> {
+export interface SeedCheckHelpers<TServices extends AnyServices> {
 	/**
-	 * Whether a database table has 0 rows (needs seeding).
-	 *
-	 * @param tableName - The table name to check (e.g., 'User')
-	 * @param service - The database service name. Default: prisma.service or 'postgres'
-	 *
-	 * @example
-	 * ```typescript
-	 * seed: {
-	 *   command: 'bun run run:seeder',
-	 *   check: ({ checkTable }) => checkTable('User')
-	 * }
-	 * ```
+	 * Whether a table has 0 rows, so it needs seeding. `service` defaults to
+	 * `prisma.service`, else 'postgres'. Fails the seed when Postgres gives no
+	 * answer.
 	 */
-	// Method syntax, not a function-typed property: under `strictFunctionTypes`
-	// a property would make this invariant in `TServices`, and a `check` inside
-	// a conditional spread is typed against the widened default before
-	// `TServices` is inferred. Bivariant parameters keep the two assignable.
+	// Method syntax, for bivariant parameters: a `check` inside a conditional
+	// spread is typed against the widened default before `TServices` is inferred.
 	checkTable(tableName: string, service?: keyof TServices): Promise<boolean>;
 }
 
 /** What `seed.check` receives. */
 export type SeedCheckContext<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > = HookContext<TServices, TApps> & SeedCheckHelpers<TServices>;
 
 /** Database seeding (`seed`). */
 export interface SeedConfig<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TAddedServices extends string = never,
 	TAddedApps extends string = never,
 > {
@@ -245,8 +221,7 @@ export interface SeedConfig<
 	secrets?: SecretsScopeInput | false;
 	/**
 	 * Whether seeding is needed: true runs `command`, false skips it. Unset:
-	 * seeding always runs. Receives the hook context plus helpers like
-	 * `checkTable`.
+	 * seeding always runs.
 	 *
 	 * @example
 	 * ```typescript

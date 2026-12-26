@@ -37,13 +37,10 @@ type JavaHeapKey = (typeof JAVA_HEAP_KEYS)[number];
 export interface JavaHeapByEmulator {
 	/** Fallback heap for any JVM emulator not named below. */
 	default?: "auto" | (string & {});
-	/** Max heap for the Firestore emulator. */
 	firestore?: "auto" | (string & {});
-	/** Max heap for the Pub/Sub emulator. */
 	pubsub?: "auto" | (string & {});
 	/** Max heap for the Cloud Storage rules runtime. */
 	storage?: "auto" | (string & {});
-	/** Max heap for the Realtime Database emulator. */
 	database?: "auto" | (string & {});
 }
 
@@ -69,8 +66,7 @@ export interface JvmOptions {
 export function isBrokenJavaHome(javaHome: string | undefined): boolean {
 	const home = javaHome?.trim();
 	if (!home) return false;
-	const binary = process.platform === "win32" ? "java.exe" : "java";
-	return !existsSync(join(home, "bin", binary));
+	return !existsSync(join(home, "bin", "java"));
 }
 
 /** Empty `CLOUDSDK_CONFIG` directory inside this checkout's emulator temp dir. */
@@ -239,7 +235,7 @@ export function mergeJvmFlags(
 
 /**
  * The variables that carry `jvm` where the `java` shim does not: the heap in
- * `JAVA_TOOL_OPTIONS` without a shim (Windows, or no `java` on `PATH`), which
+ * `JAVA_TOOL_OPTIONS` without a shim (no `java` on `PATH`), which
  * the JVM echoes, and all of it for the Pub/Sub emulator when `JAVA_HOME` is
  * set. Its launcher runs `$JAVA_HOME/bin/java` then, not the shim, and passes
  * `CLOUD_PUBSUB_EMULATOR_OPTS` (after `$JAVA_OPTS`) as arguments.

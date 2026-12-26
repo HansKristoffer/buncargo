@@ -104,9 +104,7 @@ export interface ResolvedLink {
  * Map of configured link aliases to their live {@link ResolvedLink}, or
  * `undefined` when the linked repo is not running, ambiguous, or disabled.
  */
-export type ResolvedLinks<
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
-> = {
+export type ResolvedLinks<TLinks extends AnyLinks = AnyLinks> = {
 	readonly [K in Extract<keyof TLinks, string>]: ResolvedLink | undefined;
 };
 
@@ -149,3 +147,6 @@ export interface LinkInspection {
 	/** Live checkouts matching `project` when `status === "ambiguous"`. */
 	readonly candidates: readonly LinkCandidate[];
 }
+
+/** A config's links with their names unknown. */
+export type AnyLinks = Record<string, LinkConfig>;

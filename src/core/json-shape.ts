@@ -2,13 +2,9 @@
  * Type guards for JSON state files, composed so a file's TypeScript type is
  * inferred from the one value that validates it (`Guarded<typeof isEntry>`).
  *
- * Hand-written guards next to hand-written interfaces drift apart. A schema
- * library would do, but every config load and state read pays for its
- * import, and these files need only objects, arrays and a few refinements
- * over hanzio's guards (`isString`, `isBoolean`, `isOneOf`).
- *
- * Objects ignore keys they do not name, so a field a newer buncargo adds
- * costs an older reader nothing.
+ * No schema library: every config load and state read would pay for its import.
+ * Objects ignore keys they do not name, so an older reader accepts a file a
+ * newer buncargo added a field to.
  */
 
 import { isRecord } from "hanzio";
@@ -33,7 +29,7 @@ function withShape<G extends Guard<unknown>>(guard: G, parts: ShapeParts): G {
 	return guard;
 }
 
-/** Every property name an {@link object} inside `guard` names, at any depth. */
+/** @internal Every property name an {@link object} inside `guard` names, at any depth, for the `runs.json` fixture test. */
 export function shapeKeys(guard: Guard<unknown>): Set<string> {
 	const keys = new Set<string>();
 	const visit = (inner: Guard<unknown>) => {
@@ -74,6 +70,11 @@ export const isPositiveInteger: Guard<number> = (value): value is number =>
 
 export const isPort: Guard<number> = (value): value is number =>
 	isPositiveInteger(value) && value <= 65535;
+
+/** `value` when it is an object, else an empty one. */
+export function recordOrEmpty(value: unknown): Record<string, unknown> {
+	return isRecord(value) ? value : {};
+}
 
 export function optional<T>(guard: Guard<T>): OptionalGuard<T> {
 	return { optional: guard };

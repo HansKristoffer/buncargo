@@ -139,20 +139,16 @@ export function spared(standing: AppStanding): boolean {
  * How an exit reads: `stopped` when something asked the app to stop, else
  * `failed`.
  *
- * A signal is deliberate when it is SIGINT or SIGTERM. So are the codes
- * `128 + SIGINT` and `128 + SIGTERM`, which is what a shell wrapper reports
- * when the signal reached it rather than the server it spawned, as `bun run
- * dev` does. Without them a Ctrl-C, or a `buncargo stop`, ends a clean
- * shutdown with "App exited with code 143" and a failed run.
+ * SIGINT and SIGTERM are deliberate, and so are the codes 130 and 143
+ * (128 + signal): a shell wrapper such as `bun run dev` reports those.
  */
 function exitVerdict(
 	life: AppLife,
 	{ code, signal }: AppExit,
 	runEnding: boolean,
 ): "stopped" | "failed" {
-	// Gone before it passed its check: it never came up, whatever its code.
-	// Not when the run is ending, or `failed` would outlive a deliberate stop.
-	// An app with no check is read by its code (a one-shot exits 0).
+	// Gone before it passed its check, whatever its code. Not when the run is
+	// ending, or `failed` would outlive a deliberate stop.
 	const neverCameUp =
 		!runEnding &&
 		life.checked &&
@@ -264,23 +260,17 @@ export function afterExit(
 	return "continues";
 }
 
-/** A non-app step (such as `seed.afterApps`) that cannot run if one of its apps fails. */
-export interface RequiredByTask {
-	label: string;
-	apps: readonly string[];
-}
-
 /**
  * Whether going on without the essential apps that are down and failed ends
- * the run, and over which one: one that another app `startAfter`s (or a task
- * such as `seed` requires), or the first when nothing is left running. Asked
+ * the run, and over which one: one that another app `startAfter`s (or the seed
+ * waits for), or the first when nothing is left running. Asked
  * before they are parked, so a run about to fail never says the rest keeps
  * going.
  */
 export function runVerdict(
 	lives: ReadonlyMap<string, AppLife>,
 	startAfter: (name: string) => readonly string[] | undefined,
-	requiredBy: readonly RequiredByTask[] = [],
+	seedApps: readonly string[] = [],
 ):
 	{ ends: false } | { ends: true; app: string; dependents: readonly string[] } {
 	const names = [...lives.keys()];
@@ -297,9 +287,7 @@ export function runVerdict(
 	for (const app of failed) {
 		const dependents = [
 			...names.filter((name) => startAfter(name)?.includes(app)),
-			...requiredBy
-				.filter((task) => task.apps.includes(app))
-				.map((task) => task.label),
+			...(seedApps.includes(app) ? ["seed"] : []),
 		];
 		if (dependents.length > 0) return { ends: true, app, dependents };
 	}

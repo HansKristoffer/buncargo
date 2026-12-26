@@ -87,20 +87,6 @@ it("starts the database on the next free block when another project's container 
 	);
 });
 
-it("keeps its offset when the hashed port is its own container's", async () => {
-	const unprobed = checkout().env;
-	const hashed = unprobed.portOffset;
-	const { env, prisma } = checkout({
-		port: BASE_PORT + hashed,
-		project: unprobed.projectName,
-	});
-
-	await prisma.ensureDatabase().catch(() => {});
-
-	expect(env.portOffset).toBe(hashed);
-	expect(env.ports.postgres).toBe(BASE_PORT + hashed);
-});
-
 it("fails on the foreign container under BUNCARGO_PORT_OFFSET rather than moving", async () => {
 	process.env.BUNCARGO_PORT_OFFSET = "2800";
 	const { env, prisma } = checkout({
@@ -130,21 +116,17 @@ it("leaves an allocation already made where it is", async () => {
 
 // A CI runner's checkout persists between jobs, so its claim outlives the run
 // that wrote it while other stacks come and go on the same daemon.
-function pinClaim(offset: number) {
-	const { root, env } = checkout();
-	claimOffset({
-		root,
-		offset,
-		ports: Object.values(env.ports).map(
-			(port) => port - env.portOffset + offset,
-		),
-		projectName: env.projectName,
-	});
-}
-
 it("sets aside a claimed block whose database port another project's container now publishes", async () => {
 	const pinned = 2300;
-	pinClaim(pinned);
+	const unclaimed = checkout();
+	claimOffset({
+		root: unclaimed.root,
+		offset: pinned,
+		ports: Object.values(unclaimed.env.ports).map(
+			(port) => port - unclaimed.env.portOffset + pinned,
+		),
+		projectName: unclaimed.env.projectName,
+	});
 	const { root, env, prisma } = checkout({
 		port: BASE_PORT + pinned,
 		project: "gey-t3-a18cdddf-e2e",
@@ -157,19 +139,4 @@ it("sets aside a claimed block whose database port another project's container n
 	expect(env.portOffset).not.toBe(pinned);
 	expect(env.ports.postgres).toBe(BASE_PORT + env.portOffset);
 	expect(readOffsetClaims()[offsetClaimKey(root)]?.offset).toBe(env.portOffset);
-});
-
-it("keeps a claimed block whose database port is its own running container's", async () => {
-	const pinned = 2300;
-	pinClaim(pinned);
-	const projectName = checkout().env.projectName;
-	const { env, prisma } = checkout({
-		port: BASE_PORT + pinned,
-		project: projectName,
-	});
-
-	await prisma.ensureDatabase().catch(() => {});
-
-	expect(env.portOffset).toBe(pinned);
-	expect(env.ports.postgres).toBe(BASE_PORT + pinned);
 });

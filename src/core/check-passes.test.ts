@@ -12,26 +12,16 @@ import {
 	reusedSummary,
 	treeFingerprint,
 } from "./check-passes";
-import { useTempDirs } from "./test-env.testing";
+import { commitRepo, git, useTempDirs } from "./test-env.testing";
 
 const tempDir = useTempDirs();
-
-function git(root: string, ...args: string[]) {
-	const result = Bun.spawnSync(
-		["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args],
-		{ cwd: root },
-	);
-	if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-}
 
 /** A repository with one commit: `a.ts` and a `.gitignore` for `ignored/`. */
 function repo(): string {
 	const root = tempDir("buncargo-passes-");
 	writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
 	writeFileSync(join(root, ".gitignore"), "ignored/\n");
-	git(root, "init", "-q");
-	git(root, "add", ".");
-	git(root, "commit", "-qm", "base");
+	commitRepo(root);
 	return root;
 }
 
@@ -181,7 +171,7 @@ describe("naming a reused pass", () => {
 			"passed 14s ago in `buncargo check --staged`",
 		);
 		expect(describePass(pass, 1_000_000 + 12 * 60_000)).toBe(
-			"passed 12m ago in `buncargo check --staged`",
+			"passed 12m 0s ago in `buncargo check --staged`",
 		);
 	});
 

@@ -10,8 +10,6 @@ import { formatPrefixedLine, isBlankLogLine } from "../style";
 import { forEachLine } from "./line-splitter";
 import { terminateOwnedProcess } from "./terminate";
 
-export type { ExecResult };
-
 export class CommandSignalError extends Error implements TaggedError {
 	readonly _tag = "CommandSignal";
 	readonly cancelled = true as const;
@@ -50,7 +48,7 @@ export function shellExitCode(
 
 function commandFailure(cmd: string, result: ExecResult): Error {
 	return new Error(
-		`Command failed with exit code ${result.exitCode}: ${cmd}\n${result.stderr}`,
+		`Command failed with exit code ${result.exitCode}: ${cmd}\n${result.stderr}`.trimEnd(),
 	);
 }
 
@@ -72,7 +70,7 @@ export function runSync(
 		input?: string;
 		maxBufferBytes?: number;
 	} = {},
-): CommandResult {
+): CommandResult & { signal: NodeJS.Signals | null } {
 	const [command, ...args] = argv;
 	if (!command) throw new Error("Command cannot be empty");
 	recordStartupMetric("subprocesses");
@@ -93,8 +91,9 @@ export function runSync(
 				? (options.spawnFailureExitCode ?? 1)
 				: shellExitCode(result.status, result.signal),
 		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? error?.message ?? "",
+		stderr: result.stderr || (error?.message ?? ""),
 		timedOut: error?.code === "ETIMEDOUT",
+		signal: result.signal,
 	};
 }
 
@@ -156,9 +155,7 @@ export async function execAsync(
 		if (verbose && onOutputLine) forEachOutputLine(child, onOutputLine);
 		else if (verbose && outputPrefix)
 			forEachOutputLine(child, (line) =>
-				process.stdout.write(
-					formatPrefixedLine(outputPrefix, line, outputPrefix.length),
-				),
+				process.stdout.write(formatPrefixedLine(outputPrefix, line)),
 			);
 
 		let stdout = "";
@@ -244,7 +241,6 @@ export async function execAsync(
 		});
 
 		signal?.addEventListener("abort", onAbort, { once: true });
-		if (signal?.aborted) onAbort();
 
 		if (timeoutMs !== undefined)
 			timer = setTimeout(

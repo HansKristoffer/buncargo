@@ -7,23 +7,12 @@ and `.buncargo/logs/<run>/<app>.log` (`app-logs.ts`: buffered, capped, last ten 
 and prunes `dev --detach`'s per-run files). Apps print into it; the supervisor reports `state` and
 `capture`. Without an `options.output`, `startDevServers` prints stream mode itself, so library callers are unchanged.
 
-- `readLogLines` follows a file by inode and byte offset. A rotated file starts at byte zero,
-  even if it has already grown past the old offset. An unfinished line waits for the next read.
-  Attach limits the initial replay by bytes. A plain `logs --tail` scans backwards for the last
-  complete rows per app before merging by time. On the first `logs --since` read, the reader
-  skips older timestamps before decoding rows and keeps checking times after the first match
-  because the clock can move backwards. For `--errors`, `errorContextStart` walks back to a
-  line outside any earlier structured block that resets stack state. It checks which openers
-  could still reach that line using bracket counts and the 200-line block limit. If the last
-  1,000 rows have no safe starting point, the reader replays the full file. When every line
-  is old, only `--follow` needs the context, since a later read can continue the same stack.
-- For a large filtered `logs --tail=N` read, the last 64 KiB can establish a tighter time
-  bound. If they contain N matches, an earlier row must be newer than the oldest of those
-  matches to make the merged tail. The reader checks the prefix for those clock changes
-  before skipping it. A separate filter tests the sample so follow state sees each row once.
-  When earlier apps have contributed at least 2N matching errors, the command keeps the
-  newest N and uses the oldest of them to narrow the next initial read. Later apps win
-  ties. Damaged timestamps stay for the final sort, and follow reads keep the original cutoff.
+- `readLogLines` follows a file by inode and byte offset, so a rotated file starts at byte zero even
+  when it has already grown past the old offset, and an unfinished line waits for the next read. The
+  clock can move backwards, so times are still checked after the first `--since` match, and a tail
+  that skips older rows first checks them for clock changes. Such a probe never touches the follow
+  state, which must see each row once. `--errors` may need rows older than `--since`: a stack's context
+  starts before it (`errorContextStart`).
 - A stream-mode attached app's output is fed marked `echoed`: logged, not printed again.
 - Run events reach stream mode only when `announce`d: the caller says once what a line is and each
   view decides how to show it. The supervisor never checks which view is open and prints a second
@@ -33,11 +22,10 @@ and prunes `dev --detach`'s per-run files). Apps print into it; the supervisor r
   app's last words.
 
 `src/cli/dev-output.ts` sends a dev run's app output to the TUI (a terminal, unless `--no-tui`) or
-stream mode, never both: two writers on one screen is the garbling the TUI exists to end. Both
-write the log files and answer `restart` and `send` through request files
-(`restart-requests.ts`, watched with a 2 s fallback tick), never a signal: SIGUSR2 to a run from an
-older buncargo, which has no handler, would kill it. `view.start()` runs after every prompt and
-the banner; `view.stop()` runs before teardown so its messages land on the user's own screen.
+stream mode, never both. Both write the log files and answer `restart` and `send` through request
+files (`restart-requests.ts`). Never signal a run to restart it: SIGUSR2 kills one with no handler.
+`view.start()` runs after every prompt and the banner; `view.stop()` runs before teardown, so its
+messages land on the user's own screen.
 
 ## Pseudo-terminals
 
@@ -73,20 +61,12 @@ and `run-tui.ts` is the controller.
 
 - Each app screen keeps 3,000 lines of scrollback (`SCREEN_SCROLLBACK`) to bound multi-app heap;
   full logs live on disk for `$PAGER` (`l`).
-- App search reuses lowercase rows for edits and `n`/`N`. Only the searched pane has a
-  snapshot. After a parsed write the screen is read again, even for a redraw that emitted
-  no lines. A marker on the last scrollback row identifies the older rows that survived
-  trimming. For plain attached logs the tail length and number of appended lines give
-  the same information. A resize, buffer change, clear, pane switch or TUI stop releases
-  the snapshot. Rows over 2,048 UTF-16 code units are searched in full each time to bound
-  the memory held for long log records.
+- App search scans the whole pane (about 15 ms when full) once per input chunk, never once per
+  character: a paste would stall.
 - Frames wrap row diffs in synchronized output (DEC mode 2026) against tearing; resize reflows are
   debounced by 60 ms.
-- With soft wrapping, `layoutOverview` styles and highlights only rows that fit in the pane.
-  Printable ASCII has one cell per character, so a long line can jump to its first visible wrap.
-  For other text, `wrapTextSegments` slices each plain row directly with `Bun.sliceAnsi(rest, 0, budget)`
-  in O(budget) without measuring the entire remaining line on every wrap, while still keeping exact
-  selection columns across hidden rows.
+- With soft wrapping, `layoutOverview` styles only the rows that fit the pane, and hidden rows still
+  count exactly in selection columns.
 - `layoutSidebar` computes rows, scroll window, the `Tasks` divider, any pinned bottom notice box
   (`SidebarNotice`, used when `dev-attach.ts` connects to an existing running instance) and mouse
   hit-testing (`hitAt`, `hitAction`) in one pass, so narrow terminals never clip badges and short
@@ -97,10 +77,10 @@ and `run-tui.ts` is the controller.
   only the stream misses it. The captured `write` honors Writable callbacks, or a hook awaiting one
   hangs.
 - `stop()` restores raw mode, the alternate screen, the cursor and mouse reporting. It also runs
-  from a process `exit` handler (sync `writeSync`) and from `uncaughtExceptionMonitor`, before Bun
-  prints the error: restored at exit, leaving the alternate screen would erase it. Bun has no
-  monitor event for a rejection, so an `unhandledRejection` handler restores and rethrows (still
-  printed, still exit 1). `run-tui.test.ts` checks this under a real pty with `stty`.
+  from a process `exit` handler (sync `writeSync`), from `uncaughtExceptionMonitor` and on
+  `unhandledRejection`: restored only at exit, leaving the alternate screen would erase the error.
+  The run's own crash handler (`run-cli.ts`) reports it and ends the run. `run-tui.test.ts` checks
+  this under a real pty with `stty`.
 - Input is read as keys, not chunks: a sequence cut at a chunk's end waits for the rest, and an
   Esc nothing follows within 30 ms is the Esc key. Interact mode forwards every key except Esc and
   `Ctrl-]`, which leave it; `q`/`Ctrl-C` outside it sends the run SIGINT, the terminal Ctrl-C path.
@@ -113,10 +93,8 @@ and `run-tui.ts` is the controller.
   than swallowing rejections.
 - While the pager runs the TUI stops reading stdin and takes the screen back only if still active;
   `stop()` kills an open pager. The pager has the terminal in cooked mode, so Ctrl-C there is a
-  SIGINT to the whole process group, run included: the run's SIGINT listeners are moved aside
-  until the pager exits (Bun calls listeners directly, so wrapping `process.emit` cannot intercept
-  it). Adding and removing SIGINT listeners is wrapped meanwhile: one added under the pager is
-  held aside too, and one removed while held aside (the run ended) is not put back.
+  SIGINT to the whole process group, run included: `holdInterrupt` (`run-signals.ts`) keeps it from
+  the run's listeners until the pager exits. Any other SIGINT listener in the process still fires.
 - Reactive task panes sit in a `Tasks` sidebar section; they have no interact mode and route
   `r`/`s` through `controls.restart`/`controls.stop`.
 - Apps the run left out sit below active apps as `off` until they have a state, started on `r` or
@@ -134,20 +112,14 @@ and `run-tui.ts` is the controller.
 ## Selection
 
 The terminal cannot select while it reports the mouse, so the TUI selects itself, like tmux. Each
-end of a drag is held by what it points at: the Overview `OutputLine`, an xterm marker on the
-app's buffer row (a plain row on the alternate screen, which takes no markers), or, for an app
-without a terminal (every pane while connected to a background run), the line's number counted from
-the app's first line (`RunOutput.tailStart`), since a tail repeats equal strings. So it survives
-scrolling and trimming, and ends rather than attaching to other text once its line is dropped,
-cleared, or the app switches screens. It is drawn reversed over the row's own styles (concealed
-text stays concealed) and copies whole lines (`overviewPlainLine`, not the cut-off row) through
-`clipboard.ts` (`pbcopy`/`wl-copy`/`xclip`, else OSC 52); tests inject `copy` so they never touch
-the real clipboard.
+end of a drag is held by the line it points at (an Overview `OutputLine`, an xterm marker, or a line
+number counted from the app's first), never by its text, since a tail repeats equal strings. It ends
+once that line is dropped or cleared. Copies take whole lines, through `clipboard.ts`; tests inject
+`copy`.
 
 `o` opens a browser on the machine buncargo runs on. On a remote server there is none, so it copies
-the URL instead: OSC 52 reaches the clipboard of the machine the terminal runs on, where the browser
-is. For the same reason the header's app URL is an OSC 8 link, which the terminal opens itself. Tests
-inject `open`, as they do `copy`, so they never start a real browser.
+the URL instead: OSC 52 reaches the clipboard of the machine the terminal runs on. For the same
+reason the header's app URL is an OSC 8 link, which the terminal opens itself. Tests inject `open`.
 
 Rows the terminal wrapped are joined from xterm's `isWrapped`. Rows an app wrapped itself (Ink
 breaks at the pane width with real newlines) look like separate lines, so `wrapJoint` guesses from

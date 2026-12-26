@@ -57,6 +57,7 @@ async function loop(
 		log: (message) => logs.push(message),
 		intervalMs: 0,
 		exitIfIdle: async () => answers.shift() ?? true,
+		outlived: () => undefined,
 	});
 	return logs;
 }
@@ -90,8 +91,6 @@ describe("runWatchdogLoop", () => {
 	});
 
 	it("survives a pass that throws, and keeps sweeping", async () => {
-		// The runner used to exit here, leaving nothing to sweep until the
-		// next buncargo command.
 		const logs = await loop([
 			"runs.json could not be read",
 			pass(),
@@ -204,8 +203,7 @@ describe("runWatchdogLoop", () => {
 	});
 
 	it("keeps watching when a run claims while it is exiting", async () => {
-		// A run that claimed after the pass read the registry found this
-		// runner still up, so it started none, and the runner then left.
+		// That run found this runner still up, so it started none.
 		const logs = await loop(
 			[
 				pass({ containers: 0, liveRuns: 0 }),
@@ -223,8 +221,6 @@ describe("runWatchdogLoop", () => {
 
 describe("formatWatchdogLine", () => {
 	it("names the watchdog's version and pid on every line", () => {
-		// One watchdog sweeps for every checkout, whichever buncargo started
-		// it; a line read on its own has to say which one did this.
 		const at = new Date("2026-10-17T10:00:00.000Z");
 		expect(
 			formatWatchdogLine({ pid: 4242, version: "12.4.0" }, at, "Started"),

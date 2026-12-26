@@ -74,10 +74,6 @@ describe("toolCachePath", () => {
 	});
 });
 
-/**
- * A `PATH` scan rather than a `command -v` fork: this runs for `docker`,
- * `container` and `mkcert` before a dev run has started anything.
- */
 describe("lookupOnPath", () => {
 	it("finds an executable on PATH", () => {
 		const { dir, path } = tempExecutable("buncargo-fake-tool");

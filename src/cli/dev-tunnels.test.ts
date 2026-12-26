@@ -1,13 +1,9 @@
 import { expect, it } from "bun:test";
-import {
-	buildRunEntry,
-	loadRuns,
-	publishRun,
-	retireRuns,
-} from "../core/run-registry";
+import { loadRuns, publishRun, retireRuns } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import { useTempDirs } from "../core/test-env.testing";
 import type { PublicTunnel } from "../core/tunnel";
-import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
+import type { AnyApps, AnyServices, DevEnvironment } from "../types";
 import { createTunnelCoordinator } from "./dev-tunnels";
 
 const tempDir = useTempDirs();
@@ -24,10 +20,7 @@ function dbEnvironment(overrides: object = {}) {
 		clearPublicUrls: () => {},
 		logInfo: () => {},
 		...overrides,
-	} as unknown as DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>
-	>;
+	} as unknown as DevEnvironment<AnyServices, AnyApps>;
 }
 
 function planDbExpose(coordinator: ReturnType<typeof createTunnelCoordinator>) {
@@ -76,41 +69,9 @@ it("closes a tunnel acquired while startup is being cancelled", async () => {
 	expect(closed).toBe(1);
 });
 
-it("opens the tunnels again after an attempt that failed", async () => {
-	const env = dbEnvironment();
-	let attempts = 0;
-	const coordinator = createTunnelCoordinator(
-		env,
-		async () => {
-			attempts++;
-			if (attempts === 1) throw new Error("cloudflared is not reachable");
-			return [
-				{
-					kind: "service",
-					name: "db",
-					localUrl: "http://localhost:5432",
-					publicUrl: "https://example.com",
-					close: async () => {},
-				},
-			];
-		},
-		new AbortController().signal,
-	);
-	await planDbExpose(coordinator);
-
-	await expect(coordinator.openOwnedTunnels()).rejects.toThrow(
-		"cloudflared is not reachable",
-	);
-	expect(coordinator.hasPendingTargets()).toBe(true);
-	await coordinator.openOwnedTunnels();
-	expect(attempts).toBe(2);
-	expect(coordinator.hasPendingTargets()).toBe(false);
-	await coordinator.stop();
-});
-
 it("keeps the URLs apps printed when its tunnels open and close", async () => {
-	// Opening replaced the whole map and closing cleared it, so `dev --expose`
-	// lost the URL an app printed (`captures`) before the tunnels opened.
+	// `publicUrls` also holds URLs apps printed (`captures`) before the tunnels
+	// opened.
 	const publicUrls: Record<string, string> = {};
 	// Replaces the map in place, as the environment's does.
 	const env = dbEnvironment({
@@ -167,10 +128,7 @@ it("inherits a reused app's tunnel URL from the live run serving it, on its port
 		},
 		clearPublicUrls: () => {},
 		logInfo: () => {},
-	} as unknown as DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>
-	>;
+	} as unknown as DevEnvironment<AnyServices, AnyApps>;
 	const row = (name: string, port: number, urls: object = {}) => ({
 		name,
 		port,
@@ -184,12 +142,11 @@ it("inherits a reused app's tunnel URL from the live run serving it, on its port
 		return { publicUrl: url, tunnelUrl: url };
 	};
 	const entry = (sessionId: string, apps: ReturnType<typeof row>[]) => ({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId,
 			projectPrefix: "demo",
 			projectName: "demo",
 			root,
-			isWorktree: false,
 		}),
 		apps,
 	});

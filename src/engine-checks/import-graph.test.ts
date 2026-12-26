@@ -1,16 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { useTempDirs } from "../core/test-env.testing";
+import { join } from "node:path";
+import { useTempDirs, writeFiles } from "../core/test-env.testing";
 import { inspectImportGraph } from "./index";
-
-function writeFiles(root: string, files: Record<string, string>): void {
-	for (const [relPath, content] of Object.entries(files)) {
-		const fullPath = join(root, relPath);
-		mkdirSync(dirname(fullPath), { recursive: true });
-		writeFileSync(fullPath, content);
-	}
-}
 
 describe("inspectImportGraph", () => {
 	const tempDir = useTempDirs();

@@ -7,7 +7,6 @@ import {
 import { explainServiceStop, readRemovals } from "../core/removal-log";
 import { patchRun } from "../core/run-registry";
 import { formatWarn } from "../core/style";
-import { getComposeServiceName } from "../planning";
 import type { ResolvedService } from "../types";
 
 /** Where a service change is said: `problem` is false for a recovery. */
@@ -28,12 +27,7 @@ export interface ServiceWatchApi {
 /**
  * A run's watch over its own service containers: a loud line and the
  * service's `problem` in `runs.json` when one stops, is removed or turns
- * unhealthy, so `status` stops calling the run ready.
- *
- * No restart. The cause is unknown when this fires: a deliberate
- * `buncargo stop postgres`, Docker Desktop restarting, or the runtime
- * itself failing. Starting the container again would hide the one signal
- * that explains the next failure, and race whoever stopped it.
+ * unhealthy. Never a restart, which would race whoever stopped it on purpose.
  */
 export function createServiceWatch(
 	ctx: {
@@ -81,7 +75,7 @@ export function createServiceWatch(
 			const sentence = detail.endsWith(".") ? detail : `${detail}.`;
 			report(
 				lost
-					? `${sentence} Apps that use it fail until it is back: restart the run (\`buncargo stop --all\`, then \`buncargo dev\`).`
+					? `${sentence} Apps that use it fail until it is back: restart the run (\`buncargo stop\`, then \`buncargo dev\`).`
 					: detail,
 				!isUp,
 			);
@@ -113,7 +107,7 @@ export function createServiceWatch(
 					service && service.kind !== "job" && service.kind !== "external";
 				if (!isWatchable) continue;
 
-				watched.set(getComposeServiceName(ctx.services, key), key);
+				watched.set(service.serviceName, key);
 			}
 
 			if (stopWatching || watched.size === 0) return;

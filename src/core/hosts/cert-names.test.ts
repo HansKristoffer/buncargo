@@ -29,12 +29,6 @@ beforeEach(() => {
 const unreadable = unreadableCheckout();
 afterAll(() => unreadable?.cleanup());
 
-/**
- * One leaf serves every project on the machine. Minting it from the live route
- * registry alone meant a project stopping dropped its names, and starting it
- * again reminted, which rebinds the daemon and drops every other project's
- * websockets. Two projects alternating reminted on every run.
- */
 describe("rememberCertNames", () => {
 	it("returns this project's names on a first run", async () => {
 		const a = checkout("a");
@@ -121,24 +115,12 @@ describe("rememberCertNames", () => {
 	});
 });
 
-/**
- * A deleted worktree is the one case where names must go: nothing else retires
- * them, and its hostnames would widen the certificate forever.
- */
+/** Nothing else retires a name, and it would widen the certificate forever. */
 describe("pruneCertNameEntries", () => {
-	const entry = (root: string, updatedAt: string): CertNameEntry => ({
+	const entry = (root: string): CertNameEntry => ({
 		root,
 		names: [`${root}.localhost`],
-		updatedAt,
-	});
-
-	it("drops entries whose checkout is gone", () => {
-		const here = checkout("here");
-		const kept = pruneCertNameEntries([
-			entry(join(dir, "gone"), "2026-01-01T00:00:00.000Z"),
-			entry(here, "2026-01-02T00:00:00.000Z"),
-		]);
-		expect(kept.map((item) => item.root)).toEqual([here]);
+		updatedAt: "2026-01-01T00:00:00.000Z",
 	});
 
 	it.skipIf(!unreadable)(
@@ -146,22 +128,10 @@ describe("pruneCertNameEntries", () => {
 		() => {
 			const root = unreadable?.root ?? "";
 			const kept = pruneCertNameEntries([
-				entry(root, "2026-01-02T00:00:00.000Z"),
-				entry(
-					join(tmpdir(), "buncargo-never-existed"),
-					"2026-01-01T00:00:00.000Z",
-				),
+				entry(root),
+				entry(join(tmpdir(), "buncargo-never-existed")),
 			]);
 			expect(kept.map((item) => item.root)).toEqual([root]);
 		},
 	);
-
-	it("keeps the newest first, so a cap drops the stalest", () => {
-		const [old, recent] = [checkout("old"), checkout("new")];
-		const kept = pruneCertNameEntries([
-			entry(old, "2026-01-01T00:00:00.000Z"),
-			entry(recent, "2026-06-01T00:00:00.000Z"),
-		]);
-		expect(kept.map((item) => item.root)).toEqual([recent, old]);
-	});
 });

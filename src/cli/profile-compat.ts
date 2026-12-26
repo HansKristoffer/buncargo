@@ -1,4 +1,3 @@
-import { isRecord } from "hanzio";
 import {
 	describeUnknownProfile,
 	profileAppLimit,
@@ -8,7 +7,7 @@ import {
 import { applyProfileIntegrations } from "../config/integrations";
 import type { RunEntry } from "../core/run-registry";
 import { cliName } from "../core/runtime-flags";
-import { evaluateConfigExport } from "../loader/evaluate-config";
+import { importConfigExport } from "../loader/evaluate-config";
 import type { ResolvedConfigLocation } from "../loader/find-config-file";
 import { planStart, startableApps } from "../planning";
 import type { AnyProfileConfig, IntegrationConfig } from "../types";
@@ -24,29 +23,6 @@ const RUNTIME_PROFILE_FIELDS = [
 	"integrations",
 	"tasks",
 ] as const;
-
-/** Structural equality for profile option values (handles functions and nested records). */
-function sameProfileValue(a: unknown, b: unknown): boolean {
-	if (Object.is(a, b)) return true;
-	if (typeof a === "function" && typeof b === "function") {
-		return a.toString() === b.toString();
-	}
-	if (Array.isArray(a) && Array.isArray(b)) {
-		return (
-			a.length === b.length &&
-			a.every((item, index) => sameProfileValue(item, b[index]))
-		);
-	}
-	if (isRecord(a) && isRecord(b)) {
-		const aKeys = Object.keys(a).filter((key) => a[key] !== undefined);
-		const bKeys = Object.keys(b).filter((key) => b[key] !== undefined);
-		if (aKeys.length !== bKeys.length) return false;
-		return aKeys.every(
-			(key) => Object.hasOwn(b, key) && sameProfileValue(a[key], b[key]),
-		);
-	}
-	return false;
-}
 
 /**
  * Whether switching from `activeProfileName` to `requestedProfileName` on a
@@ -65,9 +41,11 @@ export function checkProfileCompatibility(
 	const requested = selectActiveProfile(profiles, requestedProfileName);
 	if (active === requested) return { compatible: true };
 
+	// Functions compare by reference: two closures from one factory have the
+	// same text and different options.
 	const diffFields: string[] = [];
 	for (const field of RUNTIME_PROFILE_FIELDS) {
-		if (!sameProfileValue(active?.[field], requested?.[field])) {
+		if (!Bun.deepEquals(active?.[field], requested?.[field])) {
 			diffFields.push(field);
 		}
 	}
@@ -85,22 +63,13 @@ export async function loadStartPlan(
 	location: ResolvedConfigLocation,
 	request: { profile?: string; apps?: readonly string[] },
 ) {
-	const mod = (await import(location.configPath)) as { default?: unknown };
-	if (mod.default === undefined) {
+	const raw = await importConfigExport(location, request.profile);
+	if (!raw) {
 		throw new CliError(
 			`Config file ${location.configPath} has no default export.`,
 		);
 	}
-	const raw = evaluateConfigExport(
-		mod.default,
-		{
-			root: location.root,
-			configDir: location.configDir,
-			profile: request.profile,
-		},
-		location.configPath,
-	) as unknown as IntegrationConfig;
-	const config = applyProfileIntegrations(raw, {
+	const config = applyProfileIntegrations(raw as unknown as IntegrationConfig, {
 		root: location.root,
 		profile: request.profile,
 		external: location.external,
@@ -156,6 +125,7 @@ export function profileConflict(
 		output: [],
 		hints: [
 			`Stop the active run first with \`${cliName()} stop\`, then start profile "${to}"${takeover}.`,
+			"Profiles that should share a run must use the same integration and function objects, not copies of them.",
 		],
 		next: [],
 	};

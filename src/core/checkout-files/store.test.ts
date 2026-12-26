@@ -21,10 +21,6 @@ const fixtures = join(import.meta.dir, "fixtures", "stores");
 const fixture = (name: string) =>
 	join(fixtures, name, "github.com", "acme", "app");
 
-function temp(): string {
-	const dir = tempDir("buncargo-store-");
-	return dir;
-}
 /** A pid that existed and has exited. */
 function deadPid(): number {
 	return spawnSync("true").pid;
@@ -70,13 +66,15 @@ describe("reading the fixture stores", () => {
 	});
 
 	it("reads a missing store as absent", () => {
-		expect(readManifest(join(temp(), "nope"))).toEqual({ kind: "absent" });
+		expect(readManifest(join(tempDir("buncargo-store-"), "nope"))).toEqual({
+			kind: "absent",
+		});
 	});
 });
 
 describe("writeStoreEntries", () => {
 	it("writes owner-only data and manifest", () => {
-		const dir = join(temp(), "store");
+		const dir = join(tempDir("buncargo-store-"), "store");
 		const data = Buffer.from("A=1\n");
 		const manifest = writeStoreEntries(
 			dir,
@@ -98,7 +96,7 @@ describe("writeStoreEntries", () => {
 	});
 
 	it("keeps updatedAt when the bytes did not change", () => {
-		const dir = join(temp(), "store");
+		const dir = join(tempDir("buncargo-store-"), "store");
 		const data = Buffer.from("A=1\n");
 		const first = writeStoreEntries(
 			dir,
@@ -190,7 +188,7 @@ describe("withStoreLock", () => {
 	}
 
 	it("takes and releases the lock", async () => {
-		const dir = join(temp(), "store");
+		const dir = join(tempDir("buncargo-store-"), "store");
 		const owner = await withStoreLock(dir, () =>
 			JSON.parse(readFileSync(join(dir, ".lock", "owner.json"), "utf8")),
 		);
@@ -199,7 +197,7 @@ describe("withStoreLock", () => {
 	});
 
 	it("breaks a stale lock left by a dead process", async () => {
-		const dir = join(temp(), "store");
+		const dir = join(tempDir("buncargo-store-"), "store");
 		holdLock(dir, {
 			pid: deadPid(),
 			host: hostname(),
@@ -209,7 +207,7 @@ describe("withStoreLock", () => {
 	});
 
 	it("waits for a live lock and names it when time runs out", async () => {
-		const dir = join(temp(), "store");
+		const dir = join(tempDir("buncargo-store-"), "store");
 		holdLock(dir, {
 			pid: process.pid,
 			host: hostname(),
@@ -221,7 +219,7 @@ describe("withStoreLock", () => {
 	});
 
 	it("judges an owner it cannot read by the lock's age alone", async () => {
-		const dir = join(temp(), "store");
+		const dir = join(tempDir("buncargo-store-"), "store");
 		// Dead, but its pid is not a number.
 		holdLock(dir, {
 			pid: String(deadPid()),
@@ -234,23 +232,22 @@ describe("withStoreLock", () => {
 	});
 
 	it("serializes holders", async () => {
-		const dir = join(temp(), "store");
+		const dir = join(tempDir("buncargo-store-"), "store");
 		const events: string[] = [];
-		let release: () => void = () => {};
-		const gate = new Promise<void>((resolve) => {
-			release = resolve;
-		});
+		const started = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
 		const first = withStoreLock(dir, async () => {
 			events.push("first in");
-			await gate;
+			started.resolve();
+			await gate.promise;
 			events.push("first out");
 		});
+		await started.promise;
 		const second = withStoreLock(dir, () => {
 			events.push("second in");
 		});
-		// The first body is already waiting on the gate: it ran synchronously.
 		events.push("released");
-		release();
+		gate.resolve();
 		await Promise.all([first, second]);
 		expect(events).toEqual(["first in", "released", "first out", "second in"]);
 	});

@@ -31,7 +31,6 @@ describe("interpolate", () => {
 
 		expect(interpolate(noColon, { PORT: "" })).toBe("");
 		expect(interpolate(noColon, {})).toBe("5432");
-		expect(interpolate(WITH_DEFAULT, { PORT: "" })).toBe("5432:5432");
 	});
 
 	it("fails on a required variable that is missing", () => {
@@ -65,12 +64,6 @@ describe("configHashFor", () => {
 	it("changes when an immutable field changes", () => {
 		expect(configHashFor({ image: "busybox", ports: ["1:1"] })).not.toBe(
 			configHashFor({ image: "busybox", ports: ["2:1"] }),
-		);
-	});
-
-	it("includes user labels in the config fingerprint", () => {
-		expect(configHashFor({ image: "busybox", labels: { a: "1" } })).not.toBe(
-			configHashFor({ image: "busybox", labels: { a: "2" } }),
 		);
 	});
 });

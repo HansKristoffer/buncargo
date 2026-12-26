@@ -42,10 +42,6 @@ const FALLBACK_SKIP_DIRS = new Set([
 	"migrations",
 ]);
 
-function normalizeRelative(path: string): string {
-	return path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
-}
-
 /** The `.prisma` files under `dir`, relative to it. */
 function prismaFilesUnder(
 	dir: string,
@@ -81,7 +77,7 @@ function schemaFiles(
 		// Absent: every `.prisma` file under `dir` stands in for it.
 	}
 
-	const keyOf = (path: string) => normalizeRelative(relative(dir, path));
+	const keyOf = (path: string) => relative(dir, path);
 	if (stat?.isFile()) return [{ key: keyOf(configured), path: configured }];
 
 	const files = stat?.isDirectory()

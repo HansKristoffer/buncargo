@@ -83,16 +83,11 @@ export function buncargoVite(
 			// once per process, and a watched restart should see current values.
 			const env = options.env ?? process.env;
 			const appName = options.app ?? appNameFromEnv(env);
-			const environment = {
-				...readBuncargoViteEnvironment(env, appName),
-				proxy: options.proxy
-					? resolveBuncargoViteProxy(env, options.proxy)
-					: undefined,
-			};
 
 			return buildBuncargoViteConfig(
-				environment,
+				readBuncargoViteEnvironment(env, appName),
 				options.host ?? defaultBuncargoViteHost(env, tailscaleAddress()),
+				resolveBuncargoViteProxy(env, options.proxy ?? {}),
 			);
 		},
 	};

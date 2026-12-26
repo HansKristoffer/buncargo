@@ -8,10 +8,7 @@ function fixture({
 	npm = false,
 	assets = [],
 } = {}) {
-	const calls = [];
-
 	return {
-		calls,
 		args: {
 			versions: { ".": "8.0.0", menubar: "2.0.0" },
 			context: {
@@ -22,7 +19,6 @@ function fixture({
 				rest: {
 					repos: {
 						async getReleaseByTag({ tag }) {
-							calls.push(tag);
 							if (!(tag.startsWith("bar-") ? bar : cli))
 								throw Object.assign(new Error("Not found"), { status: 404 });
 							return {
@@ -69,7 +65,7 @@ test("an ordinary push does not republish the versions in its manifest", async (
 	});
 });
 
-test("bar-only release does not deploy the Worker or publish npm", async () => {
+test("bar-only release does not publish npm", async () => {
 	expect(await releaseTargets(fixture({ cli: false }).args)).toMatchObject({
 		cli_released: false,
 		publish_npm: false,

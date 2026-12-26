@@ -18,7 +18,6 @@ const REASON =
 
 describe("repairStaleService", () => {
 	// The stale daemon is still serving, so this path must never fail the run.
-	// Only tell the user what will bite them and how to fix it.
 	it("carries the reason as a note when there is no TTY to prompt on", async () => {
 		let reinstalls = 0;
 		const result = await repairStaleService(REASON, {
@@ -32,7 +31,7 @@ describe("repairStaleService", () => {
 		expect(reinstalls).toBe(0);
 	});
 
-	it("reinstalls when the prompt is accepted and drops the note", async () => {
+	it("reinstalls when the prompt is accepted and drops the reason", async () => {
 		const prompted: string[] = [];
 		let reinstalls = 0;
 		const result = await repairStaleService(REASON, {
@@ -48,7 +47,7 @@ describe("repairStaleService", () => {
 		});
 		expect(prompted).toEqual([REASON]);
 		expect(reinstalls).toBe(1);
-		expect(result).toEqual({ ok: true, caPath: "/ca.pem" });
+		expect(result).toEqual({ ok: true, caPath: "/ca.pem", notes: [] });
 	});
 
 	it("keeps the note and skips the password prompt when declined", async () => {
@@ -66,8 +65,6 @@ describe("repairStaleService", () => {
 		expect(result.ok && result.notes).toEqual([REASON]);
 	});
 
-	// The update found a newer service another project installed and kept
-	// it: the run goes on, and says so.
 	it("carries what the reinstall kept as its note", async () => {
 		const kept = "Kept the named-hosts service from buncargo 16.1.0";
 		const result = await repairStaleService(REASON, {
@@ -78,8 +75,6 @@ describe("repairStaleService", () => {
 		expect(result).toEqual({ ok: true, caPath: "/ca.pem", notes: [kept] });
 	});
 
-	// A failed reinstall leaves the old daemon serving, so the run continues
-	// with named hosts; only the reason reported changes.
 	it("reports the failure and stays usable when the reinstall fails", async () => {
 		const result = await repairStaleService(REASON, {
 			prompt: async () => "update",
@@ -115,9 +110,7 @@ describe("promptFirstRun", () => {
 });
 
 describe("setupNeedsConsent", () => {
-	// mkcert is used by other tools. Its CA on disk made setup go straight
-	// to the password prompt without the first-run question.
-	it("asks on a machine buncargo never installed on, whatever CA it has", () => {
+	it("asks on a machine buncargo never installed on", () => {
 		expect(
 			setupNeedsConsent({ serviceInstalled: false, everInstalled: false }),
 		).toBe(true);
@@ -148,7 +141,7 @@ describe("hostsServiceFix", () => {
 		});
 	});
 
-	// Printed as a note, the stale reason read as both fixed and broken.
+	// As a note, the stale reason would read as both fixed and broken.
 	it("reports a stale service it cannot reinstall without a terminal as an issue", () => {
 		const fix = hostsServiceFix({
 			installed: true,
@@ -177,8 +170,6 @@ describe("hostsServiceFix", () => {
 describe("doctorFixHosts", () => {
 	useTempHome();
 
-	// It installed and trusted for a machine that had declined, and every run
-	// then ignored the result: the decline is checked before anything else.
 	it("leaves a machine that declined named hosts alone", async () => {
 		hostsDecline.persist();
 		expect(await doctorFixHosts()).toEqual({
@@ -189,34 +180,44 @@ describe("doctorFixHosts", () => {
 });
 
 describe("uninstallHosts", () => {
-	// With no terminal, the `sudo cp` behind cleaning /etc/hosts fails. Thrown,
-	// it stopped uninstall after the trust was gone and before the routes were
-	// cleared or the decline written, so the next run set everything up again.
-	it("finishes and says how to clean /etc/hosts when it cannot", async () => {
-		const steps: string[] = [];
-		const warnings = await uninstallHosts({
-			removeService: () => steps.push("service"),
-			removeTrust: () => steps.push("trust"),
-			cleanHostsFile: () => {
-				throw new Error("sudo: a terminal is required to read the password");
-			},
-			clearRoutes: async () => {
-				steps.push("routes");
-			},
-			removeCertNames: () => steps.push("cert names"),
-			persistDecline: () => steps.push("decline"),
-		});
-		expect(steps).toEqual([
-			"service",
-			"trust",
-			"routes",
-			"cert names",
-			"decline",
-		]);
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain("/etc/hosts");
-		expect(warnings[0]).toContain("buncargo hosts uninstall");
-	});
+	// Without the decline written, the next run sets everything up again.
+	it.each([true, false])(
+		"finishes and reports what failed (CA still trusted: %p)",
+		async (caTrusted) => {
+			const steps: string[] = [];
+			const warnings = await uninstallHosts({
+				removeService: () => {
+					steps.push("service");
+					return ["bundle left"];
+				},
+				removeTrust: () => {
+					steps.push("trust");
+					throw new Error("mkcert failed");
+				},
+				caTrusted: () => caTrusted,
+				cleanHostsFile: () => {
+					throw new Error("sudo: a terminal is required to read the password");
+				},
+				clearRoutes: async () => {
+					steps.push("routes");
+				},
+				removeCertNames: () => steps.push("cert names"),
+				persistDecline: () => steps.push("decline"),
+			});
+			expect(steps).toEqual([
+				"service",
+				"trust",
+				"routes",
+				"cert names",
+				"decline",
+			]);
+			expect(warnings).toEqual([
+				"bundle left",
+				...(caTrusted ? [expect.stringContaining("mkcert failed")] : []),
+				expect.stringMatching(/\/etc\/hosts.*buncargo hosts uninstall/),
+			]);
+		},
+	);
 });
 
 describe("installHosts", () => {
@@ -248,7 +249,6 @@ describe("installHosts", () => {
 	}
 
 	it("trusts and mints before it replaces the service, and passes --force through", async () => {
-		// The daemon cannot bind :443 without a leaf, and will not mint one.
 		const { steps, deps } = machine();
 		await installHosts(deps, { reinstallService: true, force: true });
 		expect(steps).toEqual([

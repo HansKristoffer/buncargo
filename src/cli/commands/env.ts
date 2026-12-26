@@ -1,4 +1,4 @@
-import { getAtPath, mapValues } from "hanzio";
+import { getAtPath, mapValues, pick } from "hanzio";
 import { readEnvOverrides } from "../../core/env-overrides";
 import { internalsOf } from "../../environment/internals";
 import { BASE_EXITS, defineCommand, defineGroup } from "../command-spec";
@@ -7,11 +7,6 @@ import type { EnvJson } from "../json-documents";
 import * as log from "../log";
 import { envSetCommand, envUnsetCommand } from "./env-set";
 import { loadLiveEnv } from "./load-env";
-
-/** The value at a dot path. Empty segments are skipped: `.ports.api` is `ports.api`. */
-export function getEnvDotPath(snapshot: object, path: string): unknown {
-	return getAtPath(snapshot, path.split(".").filter(Boolean));
-}
 
 /** `export NAME='value'` lines a shell can `eval`, quoted so nothing expands. */
 export function formatEnvExports(vars: Record<string, string>): string {
@@ -44,15 +39,9 @@ async function readEnvJson(profile?: string): Promise<EnvJson> {
 		captured: env.captured,
 		links: mapValues(configuredLinks, (_, name) => liveLinks[name] ?? null),
 		details: env.details(),
-		hosts: env.hosts
-			? {
-					active: env.hosts.active,
-					mode: env.hosts.mode,
-					tld: env.hosts.tld,
-					plan: env.hosts.plan,
-					tailscaleUrls: env.hosts.tailscaleUrls,
-				}
-			: null,
+		hosts:
+			env.hosts &&
+			pick(env.hosts, ["active", "mode", "tld", "plan", "tailscaleUrls"]),
 		// What `exec`, tasks and the apps are given (without their secrets),
 		// so `DATABASE_URL` can be read rather than reassembled from ports.
 		vars: env.buildEnvVars(),
@@ -100,9 +89,10 @@ const envShowCommand = defineCommand({
 
 		const path = values.get;
 		if (path !== undefined) {
-			// A bare variable name (`--get DATABASE_URL`) reads from `vars`.
+			// Empty segments are skipped (`.ports.api` is `ports.api`), and a bare
+			// variable name (`DATABASE_URL`) reads from `vars`.
 			const value =
-				getEnvDotPath(snapshot, path) ??
+				getAtPath(snapshot, path.split(".").filter(Boolean)) ??
 				(path.includes(".") ? undefined : snapshot.vars[path]);
 			if (value === undefined) throw new CliError(`Unknown env path: ${path}`);
 

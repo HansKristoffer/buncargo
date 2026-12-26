@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { typedSwitch } from "hanzio";
 import { containerPortOwners } from "../../container-runtime/containers";
 import { containerRuntimeDisplayName } from "../../container-runtime/names";
@@ -7,18 +7,19 @@ import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
 import { manualComposeDownCommand } from "../../docker/binary";
 import {
 	dockerContainerPortOwners,
-	dockerContainerPortOwnersAsync,
+	dockerListing,
 } from "../../docker/port-lookup";
-import { CONFIG_FILES } from "../../loader/find-config-file";
 import type { ContainerRuntimeName, PortContainerOwner } from "../../types";
 import { type Clock, MONOTONIC_CLOCK } from "../clock";
 import { pollWith } from "../deadline";
+import { CONFIG_FILENAMES } from "../git-remote";
 import { externalStackProjectName, getProjectName } from "../ports";
 import {
 	matchesProcessIdentityAsync,
 	readProcessIdentitiesAsync,
 } from "../process-identity";
 import { cliName } from "../runtime-flags";
+import { isInside } from "../state-paths";
 import {
 	type BindProbeResult,
 	canBindPort,
@@ -37,15 +38,7 @@ import {
 	readProcessCwdsAsync,
 	resolveLinuxInodeOwners,
 } from "./port-snapshot";
-import { collectProcessTree, signalProcessTree } from "./signal-tree";
-
-export { collectProcessTree, signalProcessTree };
-
-/**
- * Who is holding a TCP port: a local process tree, a container, or nobody.
- * Everything here shells out to `lsof` / `netstat` / a container CLI, so every
- * helper degrades to "unknown" rather than throwing.
- */
+import { signalProcessTree } from "./signal-tree";
 
 export type { PortContainerOwner };
 
@@ -60,32 +53,20 @@ export interface SyncPortOwnerOptions {
 type PortOwnerRuntime = Pick<ContainerRuntimeAdapter, "name" | "containers">;
 
 export interface PortOwnerLookupOptions extends SyncPortOwnerOptions {
-	/**
-	 * Runtime to ask about container-held ports. Defaults to Docker, which
-	 * suits the callers that omit it (the `:443` squatter check, dev-server
-	 * ports): their holder is a local process and the container lookup only
-	 * enriches the message. Service ports, which a container on either runtime
-	 * can hold, pass the resolved one. Only the async lookups take it.
-	 */
+	/** Runtime to ask about container-held ports; default Docker. */
 	runtime?: PortOwnerRuntime;
 	/**
-	 * Runtimes to ask when the selected one has no container on the port.
-	 *
-	 * A container left by the other backend is invisible to the selected
-	 * runtime, so the message would name the daemon that owns the socket
-	 * (`com.docker.backend`) instead of the container. Passed in rather than
-	 * resolved here so `core/` stays below the runtime-resolution layer, and so
-	 * `killPortOwner`'s poll loop does not probe every runtime ten times a
-	 * second for an answer only the startup check reports.
+	 * Runtimes to ask too. A container left by the other backend is invisible
+	 * to the selected one, so the message would name the daemon that owns the
+	 * socket. Passed in because `core/` must not import the runtimes.
 	 */
 	fallbackRuntimes?: PortOwnerRuntime[];
 }
 
 /**
  * Who holds a port. `unidentified`: nothing this user can list holds it, yet
- * it cannot be bound: a root process `lsof` hides, often a macOS service
- * (Screen Sharing on :5900, AirPlay on :5000/:7000). Never one of ours, so
- * always foreign.
+ * it cannot be bound (a root process `lsof` hides, often a macOS service).
+ * Never one of ours, so always foreign.
  */
 export type PortOwner =
 	| {
@@ -100,9 +81,7 @@ export type PortOwner =
 
 /**
  * Who still holds a port a snapshot found taken, read again until it is free
- * or `timeoutMs` passes. A snapshot is read once for a whole wave, and the
- * process it names may have exited since (an app of the run that was just
- * stopped, still exiting then): that port is free, not a reason to refuse.
+ * or `timeoutMs` passes: the process it named may be exiting.
  */
 export async function currentPortOwner(
 	lookup: () => Promise<PortOwner | null>,
@@ -119,13 +98,9 @@ export async function currentPortOwner(
 }
 
 /**
- * An owner lookup that also catches the holders it cannot see.
- *
- * A port `lsof` and the container runtime report free but that will not bind
- * is held by something invisible to this user; an app given that port drifts
- * to the next one or never answers. Binding is only tried when the lookup
- * found nothing, so ports our own containers and processes hold are never
- * touched.
+ * An owner lookup that also catches the holders it cannot see: a port nobody
+ * was found on that will not bind. Binding is only tried when the lookup found
+ * nothing, so ports our own containers and processes hold are never touched.
  */
 export function withBindProbe(
 	lookup: (port: number) => PortOwner | null,
@@ -144,9 +119,8 @@ function listeningPids(port: number): number[] {
 }
 
 /**
- * One map from every runtime's reading. The selected runtime wins a port
- * both claim: it is the one this run can start, exec into and tear down. A
- * runtime that could not answer simply is not the owner.
+ * One map from every runtime's reading, the selected runtime first: it wins a
+ * port both claim. A runtime that could not answer simply is not the owner.
  */
 export function mergeContainerOwners(
 	readings: {
@@ -167,14 +141,8 @@ export function mergeContainerOwners(
 
 /**
  * Answers "who holds this port" for many ports from one reading of the system.
- *
- * A dev run asks in four places (the port allocator, the service preflight,
- * the CLI's app classifier and the spawner) for every service and app port;
- * reading per answer would fork `lsof`, `docker ps` and `ps` each time.
- *
- * Deliberately a snapshot, not a cache with invalidation: it is created for a
- * phase, used, and thrown away. Anything that changes ownership on purpose,
- * such as `killPortOwner` and the takeover, takes a fresh reading instead.
+ * Created for a phase and thrown away: anything that changes ownership on
+ * purpose (`killPortOwner`, the takeover) must take a fresh reading instead.
  */
 export interface PortOwnerSnapshot {
 	/** A container-only check never needs the pids of a host listener. */
@@ -184,12 +152,8 @@ export interface PortOwnerSnapshot {
 
 interface SnapshotOptions {
 	/**
-	 * Exhaustive list of ports this snapshot will be asked about.
-	 *
-	 * When supplied and every port is already covered by `containers`, host
-	 * listener lookup is skipped completely. Callers that may probe ports
-	 * beyond an initial set (port allocation, `status` planning) pass
-	 * `cwdPorts` instead and leave `ports` unset.
+	 * Every port this snapshot will be asked about: the answer for any other is
+	 * wrong. A caller that may ask beyond a set passes `cwdPorts` instead.
 	 */
 	ports?: number[];
 	/**
@@ -199,9 +163,8 @@ interface SnapshotOptions {
 	cwdPorts?: number[];
 	includeCwd?: boolean;
 	/**
-	 * Processes that probably hold the ports, such as a live run's apps. On
-	 * Linux they and what they started are looked at first, and only for a port
-	 * none of them holds is every process on the machine.
+	 * Processes that probably hold the ports, such as a live run's apps. Only a
+	 * hint: Linux looks at their trees first, then at every process.
 	 */
 	likelyPids?: readonly number[];
 }
@@ -221,14 +184,9 @@ interface PortReadings {
 }
 
 /**
- * The ports whose listeners have to be read: not explained by a container,
- * nor proven free by a local bind probe. Undefined means the caller may query
- * arbitrary ports later.
- *
- * A quick bind probe (~0.1ms per port) avoids reading `/proc/net/tcp{,6}`
- * (~25ms on Linux) or forking `lsof` (~30ms on macOS) when every asked port
- * binds cleanly. Privileged or otherwise `"unprobeable"` ports stay in, so
- * host listener lookup still runs for them (e.g. `:443` squatters).
+ * The ports whose listeners have to be read: not explained by a container, nor
+ * proven free by a bind probe, which is far cheaper. `"unprobeable"` ports stay
+ * in, so a `:443` squatter is found. Undefined: the caller may ask about any.
  */
 export function portsToRead(
 	ports: readonly number[] | undefined,
@@ -330,10 +288,9 @@ export async function createPortOwnerSnapshotAsync(
 			/** Container-held ports, when the caller has listed them already. */
 			containers?: ReadonlyMap<number, PortContainerOwner>;
 			/**
-			 * Ask the container runtime even when every port in `ports` bound freely:
-			 * for conflict-diagnosis calls made after a runtime already reported a port
-			 * in use (a restarting container or a hermetic test stub may not hold the
-			 * host socket at the instant of the bind probe).
+			 * Ask the container runtime even when every port in `ports` bound freely,
+			 * after a runtime reported one in use: a restarting container may not hold
+			 * the host socket at the instant of the bind probe.
 			 */
 			alwaysReadContainers?: boolean;
 			signal?: AbortSignal;
@@ -392,23 +349,14 @@ async function readContainerOwners(
 ): Promise<Map<number, PortContainerOwner>> {
 	if (options.skipContainers) return new Map();
 
-	const { runtime, fallbackRuntimes = [] } = options;
-	const selected = runtime?.name ?? "docker";
+	const { runtime: selected = dockerListing, fallbackRuntimes = [] } = options;
 	const asked = [
-		{
-			name: selected,
-			owners: runtime
-				? containerPortOwners(runtime, signal)
-				: dockerContainerPortOwnersAsync(signal),
-		},
-		...fallbackRuntimes
-			.filter((other) => other.name !== selected)
-			.map((other) => ({
-				name: other.name,
-				owners: containerPortOwners(other, signal),
-			})),
+		selected,
+		...fallbackRuntimes.filter((other) => other.name !== selected.name),
 	];
-	const owners = await Promise.all(asked.map((reading) => reading.owners));
+	const owners = await Promise.all(
+		asked.map((runtime) => containerPortOwners(runtime, signal)),
+	);
 	return mergeContainerOwners(
 		asked.map(({ name }, index) => ({ name, owners: owners[index] })),
 	);
@@ -447,12 +395,7 @@ export function getProcessOnPort(port: number): number | null {
 	return listeningPids(port)[0] ?? null;
 }
 
-/**
- * Check if a port is currently in use.
- *
- * Ownership-based: reports a listening process or published container port.
- * Compare with `isTcpPortOpen` in `core/network.ts`, which connect-probes.
- */
+/** Whether a process listens on `port` or a container publishes it, without connecting. */
 export function isPortInUse(
 	port: number,
 	options: SyncPortOwnerOptions = {},
@@ -512,7 +455,7 @@ export async function killPortOwnerFoundBy(
 		throw new Error(
 			`Port ${port} is held by container ${owner.container.name}${
 				project ? ` (project ${project})` : ""
-			}, which buncargo does not kill. Stop the run that owns it (\`${cliName()} stop --all\` in its checkout), or stop the container itself.`,
+			}, which buncargo does not kill. Stop the run that owns it (\`${cliName()} stop\` in its checkout), or stop the container itself.`,
 		);
 	}
 
@@ -578,7 +521,9 @@ export type PortOccupantAction = "reuse" | "kill" | "fail" | "free";
 
 /** A directory that is a checkout of its own: a Git clone or worktree, or a buncargo project. */
 function isCheckoutRoot(dir: string): boolean {
-	return [".git", ...CONFIG_FILES].some((name) => existsSync(join(dir, name)));
+	return [".git", ...CONFIG_FILENAMES].some((name) =>
+		existsSync(join(dir, name)),
+	);
 }
 
 export function classifyPortOccupant(
@@ -588,8 +533,6 @@ export function classifyPortOccupant(
 		projectName: string;
 		/** The backend this run will use; anything else cannot be reused. */
 		runtime?: ContainerRuntimeName;
-		/** Whether a directory under the root is a checkout of its own. Default: the file system. */
-		isCheckoutRoot?: (dir: string) => boolean;
 	},
 ): PortOccupantAction {
 	if (!owner) return "free";
@@ -612,25 +555,16 @@ export function classifyPortOccupant(
 		return sameRuntime && project && isOurProject ? "reuse" : "fail";
 	}
 
-	const localPath =
-		owner.cwd === undefined ? undefined : relative(options.root, owner.cwd);
-	const isUnderRoot =
-		localPath !== undefined &&
-		localPath !== ".." &&
-		!localPath.startsWith("../") &&
-		!localPath.startsWith("..\\") &&
-		!isAbsolute(localPath);
-	if (isUnderRoot) {
-		// A worktree checked out inside this one (`.claude/worktrees/x`) is
-		// another checkout: its processes are never this run's to kill.
-		const isCheckout = options.isCheckoutRoot ?? isCheckoutRoot;
-		const segments = localPath.split(sep).filter(Boolean);
-		const nested = segments.some((_, index) =>
-			isCheckout(join(options.root, ...segments.slice(0, index + 1))),
-		);
-		return nested ? "fail" : "kill";
-	}
-	return "fail";
+	// Lexical: following symlinks would widen what gets killed.
+	if (!owner.cwd || !isInside(options.root, owner.cwd)) return "fail";
+
+	// A worktree checked out inside this one (`.claude/worktrees/x`) is
+	// another checkout: its processes are never this run's to kill.
+	const segments = relative(options.root, owner.cwd).split(sep).filter(Boolean);
+	const nested = segments.some((_, index) =>
+		isCheckoutRoot(join(options.root, ...segments.slice(0, index + 1))),
+	);
+	return nested ? "fail" : "kill";
 }
 
 /** What tells a checkout's stale stacks from its current ones and from other checkouts'. */
@@ -642,16 +576,9 @@ export interface CheckoutStacks {
 
 /**
  * The Compose project of a stack this checkout left under a name it no longer
- * runs under, or undefined.
- *
- * Renaming `projectPrefix` renames every stack of the checkout, and the old
- * stack keeps publishing the ports the new one is given. Every name the
- * checkout runs under now (dev, `ci`, any suffix, a worktree suffix) starts
- * with `<projectPrefix>-<directory>`, so a stack labelled with this root whose
- * name does not is from an older config. A suffixed environment of the
- * current config (an E2E stack) does, and is never stale. Only buncargo's own
- * `buncargo.root` label counts: a stack of another root, or one buncargo did
- * not create, is never this checkout's to remove.
+ * runs under (its `projectPrefix` was renamed), or undefined. Every current
+ * name, suffixed ones included, starts with `<projectPrefix>-<directory>`. Only
+ * the `buncargo.root` label counts: any other stack is not ours to remove.
  */
 export function staleStackProject(
 	container: PortContainerOwner,

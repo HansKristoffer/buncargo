@@ -36,12 +36,10 @@ function runner(github: boolean) {
 it("fails a step that exits non-zero, is killed or cannot start, and names each at the end", async () => {
 	const { printed, steps } = runner(false);
 
-	expect(await steps.run(step("ok", "true"))).toBe(0);
-	expect(
-		await steps.run(
-			step("fmt", "echo 'E2BIG: argument list too long' >&2; exit 2"),
-		),
-	).toBe(2);
+	await steps.run(step("ok", "true"));
+	await steps.run(
+		step("fmt", "echo 'E2BIG: argument list too long' >&2; exit 2"),
+	);
 	await steps.run(step("killed", "kill -9 $$"));
 	await steps.run({
 		kind: "command",
@@ -137,8 +135,9 @@ describe("a step that passed on this exact tree", () => {
 		const dir = tempDir();
 		const { printed, steps } = reusing(recorded(gate(dir), "t1"), () => "t1");
 
-		expect(await steps.run(gate(dir))).toBe(0);
+		await steps.run(gate(dir));
 
+		expect(steps.failures).toEqual([]);
 		expect(existsSync(join(dir, "ran"))).toBe(false);
 		expect(printed).toEqual([
 			expect.stringMatching(
@@ -250,10 +249,7 @@ describe("in GitHub Actions", () => {
 describe("a step with a fix", () => {
 	it("fails with the fix's reason when the fix itself fails", async () => {
 		const { steps } = runner(false);
-		const code = await steps.run(
-			step("codegen", "exit 1", { fix: ["sh", "-c", "exit 3"] }),
-		);
-		expect(code).toBe(3);
+		await steps.run(step("codegen", "exit 1", { fix: ["sh", "-c", "exit 3"] }));
 		expect(steps.failures.map((failure) => failure.reason)).toEqual([
 			"fix: exit 3",
 		]);

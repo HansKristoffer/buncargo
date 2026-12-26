@@ -1,19 +1,16 @@
 // Pure scope helper imported directly so `src/index.ts` stays free of fetch/auth I/O.
 import { mergeSecretsConfig } from "../core/secrets/scope";
 import type {
+	AnyApps,
 	AnyDevConfig,
-	AppConfig,
+	AnyLinks,
+	AnyServices,
 	DevConfig,
 	EnvValues,
 	EnvVarsBuilder,
-	LinkConfig,
-	ServiceConfig,
 } from "../types";
 
-type SharedEnvBuilder = EnvVarsBuilder<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
+type SharedEnvBuilder = EnvVarsBuilder<AnyServices, AnyApps>;
 
 /**
  * Compose a shared env builder with an override: both run, and the
@@ -71,10 +68,10 @@ type BaseEnv<T extends AnyDevConfig> =
 /** Merge reusable configs without losing added app, service, link or environment keys. */
 export function mergeConfigs<
 	TBase extends AnyDevConfig,
-	const TServices extends Record<string, ServiceConfig> = Record<never, never>,
-	const TApps extends Record<string, AppConfig> = Record<never, never>,
+	const TServices extends AnyServices = Record<never, never>,
+	const TApps extends AnyApps = Record<never, never>,
 	TEnv extends EnvValues = Record<never, never>,
-	const TLinks extends Record<string, LinkConfig> = Record<never, never>,
+	const TLinks extends AnyLinks = Record<never, never>,
 >(
 	base: TBase,
 	overrides: Omit<

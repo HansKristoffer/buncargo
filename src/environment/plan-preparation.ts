@@ -1,6 +1,7 @@
 import { partition, pick } from "hanzio";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import { cliName } from "../core/runtime-flags";
+import { integrationSecretScopes } from "../core/secrets/index";
 import { startableApps } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
 import type {
@@ -51,7 +52,7 @@ export interface PreparationInput {
 	/** The apps the start spawns. */
 	readonly apps: Record<string, ResolvedApp>;
 	/** Checkout root, for integrations whose secret scopes fall back to `.infisical.json`. */
-	readonly root?: string;
+	readonly root: string;
 }
 
 export interface PreparationOptions {
@@ -123,16 +124,14 @@ export function planPreparation(
 	);
 
 	const preparesAll = options.prepare === "all";
-	const integrationScopes = (
-		preparesAll ? (config.integrations ?? []) : []
-	).flatMap((integration) => {
-		const scopes = integration.secretScopes?.({
+	const integrationScopes = integrationSecretScopes(
+		preparesAll ? config.integrations : [],
+		{
 			selectedApps: Object.keys(input.apps),
 			root: input.root,
 			defaults: config.secrets,
-		});
-		return (scopes ?? []).map((scope) => [integration.name, scope] as const);
-	});
+		},
+	);
 	const tasks =
 		preparesAll && options.spawn
 			? selectReactiveTasks(

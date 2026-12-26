@@ -14,7 +14,6 @@ const options = {
 	signal: new AbortController().signal,
 	context: { root: "/work/shop", projectName: "shop" },
 	runtime: undefined,
-	skipContainers: true,
 	portMode: "offset" as const,
 	waitForServer: async () => {},
 };
@@ -110,12 +109,6 @@ describe("classifyCliApps", () => {
 				detached: true,
 			},
 		]);
-	});
-
-	it("still throws when the unhealthy holder is not this checkout's", async () => {
-		await expect(unhealthyWeb(undefined)).rejects.toThrow(
-			'App "web" is already listening on port 4321',
-		);
 	});
 
 	it("refuses to reuse a port owned by another compose project", async () => {

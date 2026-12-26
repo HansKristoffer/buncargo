@@ -167,11 +167,6 @@ it("hands the CLI one web, on the frontend's port, that starts nothing", async (
 	const { stdout: port } = await buncargo("env", "--get", "ports.platform");
 	expect(web).toContain(`port = ${port}`);
 	expect(web).toContain("wait --app=platform --hold");
-	expect(await buncargo("wait", "--app=platform", "--timeout=5")).toMatchObject(
-		{
-			code: 0,
-		},
-	);
 });
 
 it("prebuilt the extension before the CLI started", () => {

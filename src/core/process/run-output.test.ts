@@ -136,6 +136,14 @@ describe("RunOutput", () => {
 		expect(lineLevel("info about the failed job")).toBe("error");
 	});
 
+	it("reads an HTTP 5xx response as an error, and no other 5xx number", () => {
+		expect(lineLevel(" GET /api/orders 500 in 42ms")).toBe("error");
+		expect(lineLevel(" POST /login 502 in 1.2s")).toBe("error");
+		expect(lineLevel("HTTP/1.1 503 Service Unavailable")).toBe("error");
+		expect(lineLevel(" GET /dashboard 200 in 500ms")).toBeUndefined();
+		expect(lineLevel("listening on http://localhost:5000")).toBeUndefined();
+	});
+
 	it("recognizes complete, marked level words within the logger prefix", () => {
 		expect(lineLevel("   info  42\t[api] (<Notice>): failed")).toBeUndefined();
 		expect(lineLevel("one two three four INFO: failed")).toBe("error");

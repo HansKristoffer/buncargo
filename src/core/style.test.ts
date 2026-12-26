@@ -10,15 +10,6 @@ import {
 	supportsHyperlinks,
 } from "./style";
 
-function visible(text: string): string {
-	const ansi = String.fromCharCode(27);
-	return text.split(ansi).reduce((out, part, index) => {
-		if (index === 0) return part;
-		const end = part.indexOf("m");
-		return end === -1 ? `${out}${part}` : `${out}${part.slice(end + 1)}`;
-	}, "");
-}
-
 describe("prefixWidth", () => {
 	it("uses the longest name", () => {
 		expect(prefixWidth(["api", "platform"])).toBe(8);
@@ -29,12 +20,12 @@ describe("prefixWidth", () => {
 describe("formatPrefixedLine", () => {
 	it("aligns names and keeps the banner layout", () => {
 		const width = prefixWidth(["api", "platform"]);
-		expect(visible(formatPrefixedLine("api", "$ bun run", width))).toBe(
+		expect(Bun.stripANSI(formatPrefixedLine("api", "$ bun run", width))).toBe(
 			"  ➜  api       $ bun run\n",
 		);
-		expect(visible(formatPrefixedLine("platform", "$ bunx vite", width))).toBe(
-			"  ➜  platform  $ bunx vite\n",
-		);
+		expect(
+			Bun.stripANSI(formatPrefixedLine("platform", "$ bunx vite", width)),
+		).toBe("  ➜  platform  $ bunx vite\n");
 	});
 
 	it("treats whitespace-only lines as blank", () => {
@@ -47,15 +38,11 @@ describe("formatPrefixedLine", () => {
 		const line = highlightLogLine(
 			"[INFO ] listening on http://localhost:11700/",
 		);
-		// Asserted on the stripped text, not the raw string. Highlighting puts
-		// the port in its own colour, so with colour on the URL is literally
-		// `…localhost:<esc>11700<esc>/` and never appears as one substring.
-		// That is why asserting `line.toContain(url)` passed through a pipe and
-		// failed on a runner that advertises colour support.
-		expect(visible(line)).toBe("[INFO ] listening on http://localhost:11700/");
-		expect(visible(line)).toContain("http://localhost:11700/");
+		expect(Bun.stripANSI(line)).toBe(
+			"[INFO ] listening on http://localhost:11700/",
+		);
 		if (colorEnabled()) {
-			expect(line).not.toBe(visible(line));
+			expect(line).not.toBe(Bun.stripANSI(line));
 		}
 	});
 });

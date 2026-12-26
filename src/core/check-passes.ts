@@ -12,21 +12,17 @@ import {
 } from "./json-shape";
 import { readJsonDocument, writeJsonDocument } from "./registry-file";
 import { projectStateFilePath, STATE_DIRNAME } from "./state-paths";
+import { formatDuration } from "./style";
 import { buncargoVersion } from "./version";
 
 /**
  * Passes of `buncargo check` steps and `buncargo typecheck` jobs, kept per
- * checkout so the next run can skip what already passed on the same tree.
- *
- * One change otherwise pays for the same typecheck three times: a typecheck
- * on its own, then `check`, then the pre-commit hook's `check --staged`. A
- * pass is reused only when the same command would read the same files: the
- * key is the command and where it runs, the tree is every tracked and
- * untracked file of the working tree. Ignored files are not part of it
- * (`node_modules` follows `bun.lock`, which is), so a pass also expires.
+ * checkout so the next run can skip what already passed on the same tree:
+ * every tracked and untracked file. Ignored files are not part of it, so a
+ * pass also expires.
  */
 
-/** How long a pass stands in for a run. Ignored files can change unseen. */
+/** How long a pass stands in for a run. */
 export const PASS_REUSE_MS = 30 * 60_000;
 
 /** Above this a file counts by size and modification time, not content. */
@@ -167,14 +163,9 @@ export async function recordPasses(
 	});
 }
 
-function ago(milliseconds: number): string {
-	const seconds = Math.max(0, Math.round(milliseconds / 1000));
-	return seconds < 60 ? `${seconds}s ago` : `${Math.round(seconds / 60)}m ago`;
-}
-
 /** `passed 14s ago in `buncargo check``: the run a reused pass came from. */
 export function describePass(pass: RecordedPass, now: number): string {
-	return `passed ${ago(now - pass.at)} in \`${pass.by}\``;
+	return `passed ${formatDuration(now - pass.at)} ago in \`${pass.by}\``;
 }
 
 /** What a later run calls this one, from its arguments: `buncargo check --staged`. */

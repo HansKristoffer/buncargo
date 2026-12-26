@@ -1,4 +1,4 @@
-import type { AppConfig, BuncargoIntegration, ExpoAppOptions } from "../types";
+import type { AnyApps, BuncargoIntegration, ExpoAppOptions } from "../types";
 import { describeExpoApp, isExpoApp } from "./app-identity";
 
 export interface ExpoIntegrationOptions {
@@ -16,7 +16,7 @@ export interface ExpoIntegration extends BuncargoIntegration<{
 }
 
 function resolveExpoApps(
-	apps: Record<string, AppConfig>,
+	apps: AnyApps,
 	selected: ExpoIntegrationOptions["apps"],
 ): Map<string, ExpoAppOptions> {
 	if (Array.isArray(selected)) {

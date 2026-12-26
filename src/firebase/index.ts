@@ -1,7 +1,23 @@
+/**
+ * `buncargo/firebase`: the Firebase Emulator Suite, one per checkout.
+ *
+ * ```ts
+ * import { firebase } from "buncargo/firebase";
+ * integrations: [firebase({ publicEnvPrefix: "NEXT_PUBLIC_" })]
+ * ```
+ *
+ * The emulators run as the `firebase` app. Their ports live in `firebase.json`
+ * and nowhere else, so buncargo writes this checkout's copy beside it
+ * (`firebase.buncargo.json`, every port moved by the checkout's offset) and
+ * starts the CLI on that. The data is imported on start and exported on stop,
+ * which is why the app gets a long stop grace.
+ */
+
 import { mkdirSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { getErrorMessage, recordFromKeys } from "hanzio";
+import { realpathThroughAncestor } from "../core/canonical-path";
 import { childProcessEnv } from "../core/child-env";
 import { pollUntil } from "../core/deadline";
 import { publicEnvCopies } from "../core/integration-cli";
@@ -26,7 +42,7 @@ import {
 import { formatWarn } from "../core/style";
 import { isTcpPortOpen } from "../core/tcp-probe";
 import type {
-	AppConfig,
+	AnyApps,
 	BuncargoIntegration,
 	EnvValues,
 	IntegrationConfig,
@@ -102,27 +118,8 @@ import {
 	projectLinkDirs,
 	removeStaleHubLocators,
 } from "./temp-dir";
-import {
-	ensureProjectLink,
-	planFunctionsWatch,
-	realpathOfExisting,
-} from "./watch-path";
+import { ensureProjectLink, planFunctionsWatch } from "./watch-path";
 import { functionsWorkersCheck } from "./worker-check";
-
-/**
- * `buncargo/firebase`: the Firebase Emulator Suite, one per checkout.
- *
- * ```ts
- * import { firebase } from "buncargo/firebase";
- * integrations: [firebase({ publicEnvPrefix: "NEXT_PUBLIC_" })]
- * ```
- *
- * The emulators run as the `firebase` app. Their ports live in `firebase.json`
- * and nowhere else, so buncargo writes this checkout's copy beside it
- * (`firebase.buncargo.json`, every port moved by the checkout's offset) and
- * starts the CLI on that. The data is imported on start and exported on stop,
- * which is why the app gets a long stop grace.
- */
 
 export {
 	FIREBASE_DEFAULT_PORTS,
@@ -156,14 +153,6 @@ export {
 export { ensurePubsubTopics } from "./pubsub";
 export { emulatorTmpDir, isStaleHubLocator } from "./temp-dir";
 
-/**
- * The `describe` row (`buncargo url`, `status`, `env`) naming where a
- * debugger attaches to the shared Functions worker: `host:port`, what
- * Chrome's `chrome://inspect` targets, VS Code's `attach` and
- * `node inspect` take.
- */
-const FUNCTIONS_INSPECTOR_LABEL = "Functions inspector";
-
 /** The app the emulator suite runs as. */
 export const FIREBASE_APP = "firebase";
 
@@ -177,18 +166,13 @@ const DEFAULT_STOP_GRACE_MS = 60_000;
 const READY_TIMEOUT_MS = 180_000;
 
 /**
- * firebase-tools (13.10 and later) lists the functions by loading the bundle
- * in a separate process and gives up after `FUNCTIONS_DISCOVERY_TIMEOUT`
- * seconds, 10 by default. A large bundle on a busy machine takes longer; the
- * emulators then report ready with no functions.
+ * Seconds firebase-tools (13.10 and later) gives a separate process to load
+ * the bundle and list the functions, 10 by default. Past it the emulators
+ * report ready with no functions.
  */
 const FUNCTIONS_DISCOVERY_TIMEOUT_ENV = "FUNCTIONS_DISCOVERY_TIMEOUT";
 
-/**
- * The `firebase` app's variable holding the inspector port this checkout
- * moved `inspectFunctions` to: the command is written with base ports, so
- * the flag reads it from here (`appEnv`).
- */
+/** Read by the command, which is written with base ports: this checkout's inspector port. */
 const INSPECTOR_PORT_ENV = "FIREBASE_FUNCTIONS_INSPECTOR_PORT";
 
 /**
@@ -512,7 +496,7 @@ export function firebase(
 
 	/**
 	 * Make (or keep) the link standing in for a checkout under a hidden
-	 * folder, and mark its folder for `gc`, once per run (`beforeServers`).
+	 * folder, and mark its folder for `gc`, once per run (`beforeApp`).
 	 * One that cannot be made warns once and leaves `linkProblem` set.
 	 */
 	const ensureCheckoutLink = async (root: string) => {
@@ -532,10 +516,9 @@ export function firebase(
 	};
 
 	/**
-	 * `--config` for a checkout under a hidden folder: the config through the
-	 * link `beforeServers` made, else the config itself when it could not.
-	 * `undefined` when no link is planned. Reads nothing from disk: `appEnv`
-	 * also serves `buncargo env` and `secrets`.
+	 * `--config` through the link `beforeApp` made, else the config itself when
+	 * it could not; `undefined` when none is planned. Reads nothing from disk:
+	 * `appEnv` also serves `buncargo env` and `secrets`.
 	 */
 	const linkedConfigPath = (root: string): string | undefined => {
 		const { config, linkProblem } = checkouts.of(root);
@@ -614,11 +597,7 @@ export function firebase(
 		};
 	};
 
-	/**
-	 * Where this checkout's shared worker inspector listens, from the
-	 * `firebase` app's allocated port; undefined when `config` did not start
-	 * the app with the flag.
-	 */
+	/** Where the shared worker's inspector listens; undefined when the app runs without the flag. */
 	const inspectorOf = (root: string, appPort: number | undefined) => {
 		const state = checkouts.configOf(root);
 		if (!state) return undefined;
@@ -718,7 +697,7 @@ export function firebase(
 							? sources.map(prefixExternalFirebasePath)
 							: sources,
 						linkDirs: projectLinkDirs(root),
-						realpath: realpathOfExisting,
+						realpath: realpathThroughAncestor,
 					})
 				: undefined;
 			const checkout = checkouts.of(root);
@@ -726,7 +705,6 @@ export function firebase(
 				project,
 				selected,
 				resolvedProjectId: projectId,
-				configSecrets: config.secrets,
 				portMode: config.options?.portMode,
 				external,
 				externalProjectLink,
@@ -763,23 +741,20 @@ export function firebase(
 				? join(externalFirebaseDir, FIREBASE_GENERATED_CONFIG_FILE)
 				: normalize(join(workdirOption ?? ".", generatedConfigInWorkdir));
 			// Under a hidden folder (including `~/.buncargo/external`), through
-			// the non-dot-folder link `beforeServers` makes.
+			// the non-dot-folder link `beforeApp` makes.
 			const configArgument =
 				watchPlan?.kind === "link"
 					? `"$${FIREBASE_CONFIG_PATH_ENV}"`
 					: shellQuote(
 							external ? generatedConfigPath : generatedConfigInWorkdir,
 						);
-			const inspectorVariable =
-				process.platform === "win32"
-					? `%${INSPECTOR_PORT_ENV}%`
-					: `"$${INSPECTOR_PORT_ENV}"`;
 			const effectiveDataDir =
 				dataDir && external && !isAbsolute(dataDir)
 					? resolve(getProjectStateDir(root), dataDir)
 					: dataDir;
 
 			const command = [
+				"exec",
 				shellQuote(firebaseCliAt(root, workdirOf(root), options.cliDir).bin),
 				"emulators:start",
 				"--config",
@@ -788,7 +763,7 @@ export function firebase(
 				shellQuote(projectId),
 				...(selected.length > 0 ? ["--only", selected.join(",")] : []),
 				...(inspector !== undefined
-					? [`--inspect-functions=${inspectorVariable}`]
+					? [`--inspect-functions="$${INSPECTOR_PORT_ENV}"`]
 					: []),
 				...(effectiveDataDir
 					? [
@@ -799,13 +774,8 @@ export function firebase(
 						]
 					: []),
 			].join(" ");
-			// Stale `hub-<projectId>.json` locators and `fire_emu_*.sock` sockets
-			// are cleaned in JS by `beforeApp` (including on respawn), avoiding an
-			// extra `find` fork on every emulator spawn.
-			const startCommand =
-				process.platform === "win32" ? command : `exec ${command}`;
 
-			const apps: Record<string, AppConfig> = { ...config.apps };
+			const apps: AnyApps = { ...config.apps };
 			apps[FIREBASE_APP] ??= {
 				port: base,
 				// Where the UI listens, so its URLs never name an address it refuses.
@@ -814,7 +784,7 @@ export function firebase(
 					...suitePorts(emulatorPorts(raw, selected, 0), base),
 					...(inspector !== undefined ? [inspector] : []),
 				],
-				devCommand: startCommand,
+				devCommand: command,
 				cwd: workdirOption,
 				readyWhen: /All emulators ready/,
 				healthTimeout: READY_TIMEOUT_MS,
@@ -934,9 +904,8 @@ export function firebase(
 
 			Object.assign(env, isolation);
 
-			// Default tuning flags apply only when the suite runs a JVM emulator
-			// (or configures `javaHeap`), so Functions/Auth-only suites do not
-			// write a `java` shim or touch `tmpDir` on read-only `appEnv` calls.
+			// No default flags without a JVM emulator, so an Auth-only suite writes
+			// no `java` shim.
 			const selected = selectedOf(app.root);
 			const tunesJvm =
 				options.javaFlags !== undefined ||
@@ -946,12 +915,9 @@ export function firebase(
 				heap: setsJavaHeap(process.env) ? undefined : javaHeapPlan,
 				flags: tunesJvm ? javaFlags : [],
 			};
-			// Built on every spawn: no hook runs when a respawn finds the proxy
-			// moved. A shim is rewritten only when its content changed, so
-			// `buncargo env` after a run writes nothing. The app's own `PATH`
-			// goes beneath the shims: under `node: "project"` the `node` shim
-			// wraps the chosen Node, which the CLI and its function workers
-			// (`process.execPath`) run on.
+			// Built per spawn: a respawn may find the proxy moved.
+			// The app's own `PATH` goes beneath the shims, because the `node` shim
+			// wraps the Node `node: "project"` chose.
 			const shims = firebaseShimPath(
 				tmpDir,
 				app.egressEnv,
@@ -1078,11 +1044,7 @@ export function firebase(
 			const targetPath = functionsEnvPaths(root)?.abs;
 			if (!fnEnv || !targetPath) return;
 
-			const secretDefaults = functionsSecretDefaults(
-				root,
-				ctx.secrets,
-				checkout.config?.configSecrets,
-			);
+			const secretDefaults = functionsSecretDefaults(root, ctx.secrets);
 			const values = await loadFunctionsEnvValues(fnEnv, ctx, secretDefaults);
 
 			// One file per checkout and one writer per path: what this checkout
@@ -1197,9 +1159,7 @@ export function firebase(
 			const inspector = inspectorOf(ctx.root, ctx.ports[FIREBASE_APP]);
 			return {
 				...(showsUi ? { "Firebase Emulator UI": url } : {}),
-				...(inspector
-					? { [FUNCTIONS_INSPECTOR_LABEL]: inspector.address }
-					: {}),
+				...(inspector ? { "Functions inspector": inspector.address } : {}),
 			};
 		},
 

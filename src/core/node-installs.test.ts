@@ -232,7 +232,7 @@ describe("resolveProjectNode", () => {
 		}
 	});
 
-	it("lists installs with one readdir per manager", () => {
+	it("lists each manager's installs, and a manager that has none", () => {
 		const home = tempDir("buncargo-home-");
 		install(join(home, ".asdf/installs/nodejs/22.1.0/bin"));
 		mkdirSync(join(home, ".nvm/versions/node"), { recursive: true });

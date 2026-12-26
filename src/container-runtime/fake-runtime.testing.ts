@@ -1,6 +1,11 @@
-import type { BuncargoContainer } from "../types";
+import type {
+	BuncargoContainer,
+	BuncargoVolume,
+	ContainerRuntimeName,
+} from "../types";
 import { parseContainerState } from "./container-state";
 import type {
+	ContainerDownRequest,
 	ContainerLabels,
 	ContainerRuntimeAdapter,
 	RuntimeContainer,
@@ -98,4 +103,49 @@ export function listedAs(container: BuncargoContainer): RuntimeContainer {
 			...(container.service ? { service: container.service } : {}),
 		},
 	});
+}
+
+/** One inventory row, running unless `state` says otherwise. */
+export function inventoryContainer(
+	container: Partial<BuncargoContainer> &
+		Pick<BuncargoContainer, "project" | "root">,
+): BuncargoContainer {
+	const { project, state = "running" } = container;
+	return {
+		id: `${project}-id`,
+		name: project,
+		state,
+		status: state,
+		ports: "",
+		worktree: "",
+		service: "db",
+		runtime: "docker",
+		...container,
+	};
+}
+
+export function inventoryVolume(
+	name: string,
+	project?: string,
+): BuncargoVolume {
+	return { name, ...(project ? { project } : {}), runtime: "docker" };
+}
+
+/** A runtime holding these, with every `down` it was asked for. */
+export function recordingRuntime(
+	containers: BuncargoContainer[],
+	volumes: BuncargoVolume[] = [],
+	name: ContainerRuntimeName = "docker",
+) {
+	const downs: ContainerDownRequest[] = [];
+	const runtime = fakeRuntime({
+		name,
+		displayName: name,
+		containers: async () => containers.map(listedAs),
+		listVolumes: async () => volumes,
+		down: async (request) => {
+			downs.push(request);
+		},
+	});
+	return { runtime, downs };
 }

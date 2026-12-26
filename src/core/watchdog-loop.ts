@@ -26,13 +26,11 @@ export interface WatchdogLoopDeps {
 	 */
 	exitIfIdle: (pass: SweepResult) => Promise<boolean>;
 	/**
-	 * Why the watchdog has outlived what it was started for, or undefined
-	 * while it has not: its state directory confirmed gone (a test's
-	 * temporary HOME, whose registry can name nothing any more), or the test
-	 * run it may not outlive ended. It stops rather than sweep on what an
-	 * empty registry says.
+	 * Why the watchdog has outlived what it was started for, or undefined while
+	 * it has not. It stops then: a registry that is gone names no stack, and a
+	 * sweep would take every real one for unowned.
 	 */
-	outlived?: () => string | undefined;
+	outlived: () => string | undefined;
 }
 
 export interface WatchdogExitDeps {
@@ -46,9 +44,8 @@ export interface WatchdogExitDeps {
 
 /**
  * Whether a registry read after an idle pass holds a run that pass did not
- * account for: one live now, or a session the pass never saw. A run that
- * claimed after the pass read the registry and has since released or crashed
- * is no longer live, but its containers are still there for the next pass.
+ * account for: one live now, or a session the pass never saw, whose containers
+ * need sweeping even if it has already ended.
  */
 export function claimedSincePass(
 	pass: Pick<SweepResult, "runs">,
@@ -61,21 +58,14 @@ export function claimedSincePass(
 
 /**
  * Decide under the spawn lock whether the runner may exit and, when it may,
- * keep holding that lock: the runner releases its own lock and exits, and
- * only then can a caller of `ensureWatchdog` start the next one.
+ * keep holding that lock until the process is gone.
  *
  * A run claims and then calls `ensureWatchdog`, which spawns nothing while it
- * sees this runner's pid file or lock. Exiting on the pass's registry read
- * would leave a run that claimed after that read with no watchdog: it finds
- * this one still up, and this one then leaves. Here the pid file goes first
- * and the registry is read again after it, so a claim either shows in that
- * read or comes from a caller that will find no pid file, wait for this lock,
- * and spawn once this process is gone.
- *
- * The runner never takes this lock at start, only here, so it cannot
- * deadlock with a spawner: one that holds it only try-acquires the runner's
- * lock and polls for the pid file. A registry that cannot be read keeps the
- * runner watching.
+ * sees this runner. So the pid file goes first and the registry is read again
+ * after it: a claim either shows in that read, or its caller finds no pid file,
+ * waits for this lock and spawns the next runner. The runner never takes this
+ * lock at start, so it cannot deadlock with a spawner. A registry that cannot
+ * be read keeps the runner watching.
  */
 export function exitUnlessClaimed(deps: WatchdogExitDeps): Promise<boolean> {
 	return new Promise((resolve, reject) => {
@@ -98,11 +88,8 @@ export function exitUnlessClaimed(deps: WatchdogExitDeps): Promise<boolean> {
 }
 
 /**
- * One line of `watchdog.log`, saying which watchdog wrote it.
- *
- * Every line, not only the first: one watchdog sweeps for every checkout on
- * the machine, whichever buncargo started it, and a line read on its own has
- * to say that a 12.4.0 runner from another worktree did this.
+ * One line of `watchdog.log`. Each names its watchdog: one sweeps for every
+ * checkout on the machine, whichever buncargo started it.
  */
 export function formatWatchdogLine(
 	self: { pid: number; version?: string },
@@ -140,8 +127,6 @@ export function describeSwept(stack: SweptStack): string {
  */
 export function watchesNothing(result: SweepResult): boolean {
 	if (result.liveRuns > 0 || result.pendingStacks > 0) return false;
-	if (result.containers === 0) return true;
-
 	return result.remaining.every(
 		(group) => foreignStackOf(result, group) !== undefined,
 	);
@@ -160,18 +145,8 @@ function failureLog(log: (message: string) => void) {
 
 /**
  * The watchdog's loop: sweep, report, wait, until nothing is left to watch.
- *
- * Separate from the runner, which starts a process as a side effect of being
- * imported, so the loop can be tested on its own.
- *
- * A pass that throws is logged and retried, never fatal. The usual causes (a
- * registry caught mid-write, a lock another process holds a moment too long,
- * a daemon restarting) clear up by themselves, and a watchdog that exited on
- * them would leave nothing sweeping until the next buncargo command.
- *
- * A failure is logged once ({@link failureLog}), so one stack that cannot come
- * down does not write the same line every pass for as long as the machine is
- * up.
+ * A pass that throws is logged and retried: exiting would leave nothing
+ * sweeping until the next buncargo command.
  */
 export async function runWatchdogLoop(deps: WatchdogLoopDeps): Promise<void> {
 	const reportStops = failureLog(deps.log);
@@ -180,7 +155,7 @@ export async function runWatchdogLoop(deps: WatchdogLoopDeps): Promise<void> {
 	const reportPass = failureLog(deps.log);
 
 	while (true) {
-		const outlived = deps.outlived?.();
+		const outlived = deps.outlived();
 		if (outlived) {
 			deps.log(`${outlived}; exiting`);
 			return;

@@ -13,9 +13,7 @@ per port.
 - The read (`readPortPlan`) probes nothing. `getEnvVar` answers a `vite.config.ts` with the ports
   the environment is *using*, and it cannot resolve a runtime without importing the backends that
   import it back, so probing there would read this project's own service container as foreign and
-  shift the block onto a port nothing listens on. A matching held claim needs only its own
-  checkout's presence check. Searching or reusing a reclaimed block checks competing claims.
-  Both slab and offset searches produce candidates on demand and wrap once.
+  shift the block onto a port nothing listens on.
 - Allocation takes the resolved runtime: asking Docker about a port an Apple container published
   reports the `container` forwarder, which would shift the offset, change the generated model and
   Apple's `buncargo.service-hash`, and make every run recreate its containers on alternating ports.
@@ -24,17 +22,14 @@ per port.
   they allocate with `prepareStartAsync` too, unless this environment already allocated (probing
   again would move a live run's block under it). Claims are per user, so only the container listing
   keeps users sharing one daemon apart. An app-only allocation never probes the database's port.
-- `prepareStartAsync` fast-paths allocation on local runtimes by bind-probing this checkout's own
-  claimed/hashed candidate ports first (~1 ms); when every candidate port binds cleanly, or this
-  project's own containers hold the rest (a warm start, one narrow `docker ps`), and no other
-  checkout claims the block in `offsets.json`, it skips the full `docker ps` + `/proc`/`lsof`
-  snapshot. It falls back to that when anything else holds a port, a custom Docker binary or remote
-  `DOCKER_HOST` is configured, or the runtime cannot host-probe ports.
+- `prepareStartAsync` first bind-probes this checkout's own block (~1 ms). When every port binds or
+  is held by this project's own containers (one narrow listing), and no other checkout claims the
+  block, it skips the full container listing and the `/proc`/`lsof` snapshot. It falls back to those
+  when anything else holds a port, a custom Docker binary or remote `DOCKER_HOST` is configured, or
+  the runtime cannot host-probe ports.
 - Every probing allocation skips a block another existing checkout claims by its offset **or any
   of its ports** (offsets alone miss collisions between configs: api 3000 at offset 1100 and admin
-  4000 at offset 100 are both 4100). `ports` and `usedAt` are required; a claim without them reads as
-  no claim. `doctor` and `ports` use the allocator's offset and port groups to skip disjoint
-  blocks, then report each overlapping pair once in claim order with all its shared ports.
+  4000 at offset 100 are both 4100).
 - A suffixed environment claims under `offsetClaimKey(root, suffix)`, with `root` and `suffix`
   stored (the key is never parsed), so it never replaces the dev claim, and parallel CI jobs whose
   checkouts share a directory name (and so a hash) never take the same block.
@@ -45,16 +40,14 @@ per port.
 - The hash spreads checkouts over 100 to 9000 and must stay there: widening it moves every
   unclaimed checkout. The free-block search climbs from the hash to `maxPortOffset` (keeping the
   highest port below 32768, Linux's ephemeral range; never below 9000), then wraps to 100, so a
-  checkout that hashed high still sees the whole range. Each search indexes the other claims
-  once, including when it checks a previous claim or suggests a free pin above a full range.
-  An actual `ports pin` reads claims again under the lock before writing.
+  checkout that hashed high still sees the whole range.
 - `options.portMode: "slab"` (`BUNCARGO_PORT_MODE=slab`) switches layout from sparse `base + offset`
   to contiguous 32-port slabs (`SLAB_PORT_MIN = 10000`, `SLAB_STRIDE_BASE = 32`, growing in
   multiples of 32 for stacks with more than 32 ports). Services, secondary ports, apps, and each
   app's `extraPorts` (including Firebase emulators via `emulatorPortsInSlab`) are packed directly
   after slot 0 (`claim.offset === slabBase`), recording optional `claim.mode` in `offsets.json` v1
-  (`isSlabClaim` reads `claim.mode` and falls back to `claim.ports.includes(claim.offset)` for
-  legacy entries without a schema bump); mixed offset/slab checkouts avoid port collisions through
+  (`isSlabClaim` reads `claim.mode` and falls back to `claim.ports.includes(claim.offset)`, because
+  an older CLI rewriting the file drops it); mixed offset/slab checkouts avoid port collisions through
   `indexOffsetClaims`. Switching a checkout between `offset` and `slab` refuses while a live run or
   container still holds ports in the old block and warns explicitly when transitioning cleanly.
 - A read (`claim: false`) never throws on a full range: an unclaimed checkout gets the hashed block
@@ -99,8 +92,7 @@ A developer's dev claim lives as long as its directory; that is what tells "stop
   run and no finished run with services on record, no running container of the claim's project (a
   runtime that fails to list makes every claim unreadable, not idle), and not used in the last hour
   (a start allocates before it records its run). A block a process holds is never reclaimed. All of
-  this is paid only on a full range. The report reads each holder's last use once for both sorting and display.
-  Reclamation checks activity independently.
+  this is paid only on a full range.
 - `ports release --idle` marks the same idle claims on request; `ports release --root` deletes
   (freeing the name is its purpose), confirming first and refusing while that checkout has a live
   run or held containers. None touches a deleted checkout's claim, a container or a volume.
@@ -133,16 +125,15 @@ one name share a database and one's teardown deletes the other's volume.
   every port, or a local bind probe proves every port free (privileged `EACCES` ports such as `:443`
   stay in the lookup so squatters are caught). Snapshots live for one phase: `classifyCliApps` hands
   its snapshot to wave 1 only when nothing intervened, and later layers, `killPortOwner` and
-  takeovers take a fresh `getPortOwner` reading.
+  takeovers take a fresh `getPortOwnerAsync` reading.
 - `withBindProbe` wraps the allocator's lookup: a port the lookup calls free that will not bind on
   `127.0.0.1`, `0.0.0.0` or `::` is held by something `lsof` cannot show this user (a root macOS
   service). Every address is tried because they do not block each other; only ports nobody was
   seen on are bound, so ours are never touched.
-- A port held by the other backend is invisible to the selected one. `getPortOwner`'s
-  `fallbackRuntimes` asks the others only after the selected one comes back empty, and only from the
-  two places that report the failure (`assertServicePortsClaimable`, `doctor`); `killPortOwner`
-  polls ten times a second and must not pay for it. Adapters are passed in, because resolving them
-  in `core/` would make `core/process` import the runtimes that import it.
+- A port held by the other backend is invisible to the selected one. `fallbackRuntimes`
+  asks the others beside it, only when `assertServicePortsClaimable` reports a failure. Adapters are
+  passed in, because resolving them in `core/` would make `core/process` import the runtimes that
+  import it.
 - `PortContainerOwner.runtime` keeps a cross-runtime container of this project from being
   classified `reuse`: this run cannot exec into or tear it down. `formatPortOwner` names the backend
   after the noun, since `containerRuntimeDisplayName` is a product name.

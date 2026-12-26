@@ -6,7 +6,7 @@ const worker = (extra: Partial<AppConfig> = {}): AppConfig =>
 	({ kind: "worker", devCommand: "x", ...extra }) as AppConfig;
 
 describe("planSpawnOrder", () => {
-	it("is one layer without startAfter, as the old wave was", () => {
+	it("is one layer without startAfter", () => {
 		const order = planSpawnOrder({ a: worker(), b: worker() }, true);
 		expect(order.beforeTunnels).toEqual([["a", "b"]]);
 		expect(order.afterTunnels).toEqual([]);

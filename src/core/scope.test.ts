@@ -105,36 +105,10 @@ describe("ResourceScope & withScope", () => {
 		expect(cleanupErrors).toEqual(["cleanup 2", "cleanup 1"]);
 	});
 
-	it("supports parallel finalizer groups inside LIFO ordering", async () => {
-		const events: string[] = [];
-		const gate = Promise.withResolvers<void>();
-
-		await withScope(async (scope) => {
-			scope.defer(() => {
-				events.push("outer");
-			});
-			scope.deferParallel([
-				async () => {
-					await gate.promise;
-					events.push("parallel-a");
-				},
-				async () => {
-					events.push("parallel-b");
-					gate.resolve();
-				},
-			]);
-			scope.defer(() => {
-				events.push("inner");
-			});
-		});
-
-		expect(events).toEqual(["inner", "parallel-b", "parallel-a", "outer"]);
-	});
-
-	it("rejects registering deferParallel on a closed scope", async () => {
+	it("rejects registering cleanup on a closed scope", async () => {
 		const scope = new ResourceScope();
 		await scope.close();
-		expect(() => scope.deferParallel([])).toThrow(
+		expect(() => scope.defer(() => {})).toThrow(
 			"Cannot register cleanup on a closed ResourceScope",
 		);
 	});

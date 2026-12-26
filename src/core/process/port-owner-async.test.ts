@@ -120,7 +120,6 @@ it("cancels an in-flight container listing without blocking the event loop", asy
 
 it("skips container listings when every asked port binds free", async () => {
 	const [freePort] = freePorts(1);
-	if (!freePort) throw new Error("expected free port");
 
 	let containerCalls = 0;
 	const runtime = fakeRuntime({

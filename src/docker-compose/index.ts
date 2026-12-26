@@ -8,5 +8,6 @@ export {
 	type AssignedPortTarget,
 	assignedPortTargets,
 	buildComposeModel,
+	isBindSource,
 } from "./model";
 export { composeToYaml } from "./yaml";

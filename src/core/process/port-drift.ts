@@ -2,7 +2,6 @@ import { abortableSleep } from "../deadline";
 import { isTcpPortOpen } from "../tcp-probe";
 import {
 	classifyPortOccupant,
-	collectProcessTree,
 	formatPortOwner,
 	type PortOwner,
 	snapshotOf,
@@ -11,19 +10,13 @@ import {
 	type ListenerSnapshot,
 	readListenerSnapshotAsync,
 } from "./port-snapshot";
+import { collectProcessTree } from "./signal-tree";
 
 /**
- * Noticing an app that came up on a port other than the one it was given.
- *
- * A framework that finds its port taken (Astro, Vite without `strictPort`)
- * prints "trying another one" and listens on the next port, while readiness
- * keeps asking the assigned one until it times out a minute later, and then
- * fails a run whose other apps were fine. This turns that minute into one
- * named error.
- *
- * It only reports when the assigned port is held by something that is not the
- * app: an app still booting may listen on its inspector port before its server
- * port, and that alone is not drift.
+ * Noticing an app that found its port taken and moved to the next one (Astro,
+ * Vite without `strictPort`), which readiness would only time out on. Reported
+ * only while something else holds the assigned port: a booting app may listen
+ * on its inspector port first, and that alone is not drift.
  */
 
 const DRIFT_POLL_MS = 1000;
@@ -51,7 +44,7 @@ export interface DriftProbe {
 }
 
 /** Ports the app's process tree listens on, other than its assigned one. */
-export function driftedPorts(
+function driftedPorts(
 	target: DriftTarget,
 	listeners: ListenerSnapshot,
 	tree: readonly number[],
@@ -84,11 +77,7 @@ export async function checkPortDrift(
 	probe: DriftProbe,
 	signal: AbortSignal,
 ): Promise<{ name: string; message: string } | undefined> {
-	if (targets.length === 0) return undefined;
-
-	// Drift only exists while something holds a target's assigned port. Pre-check
-	// the asked ports cheaply so idle boot ticks do not walk `/proc/*/fd` or fork
-	// an unfiltered `lsof`.
+	// Checked first, so an idle tick never walks `/proc/*/fd` or forks `lsof`.
 	const open = await probe.openPorts(
 		targets.map((target) => target.port),
 		signal,
@@ -170,11 +159,9 @@ export function systemDriftProbe(options: {
 			// could itself push a booting app off it.
 			if (!(await isTcpPortOpen(port, "127.0.0.1", 500, signal))) return null;
 
-			// Or the app itself, binding its port after the snapshot was read: the
-			// Firebase emulator UI comes up after the emulators' own ports, and a
-			// loaded machine's `lsof` takes long enough to miss it. Only a holder
-			// a fresh read still cannot list, and that still answers, is
-			// unidentified: one that exited meanwhile is nobody's.
+			// Or the app itself, binding its port after the snapshot was read (the
+			// Firebase emulator UI does). Only a holder a fresh read still cannot
+			// list, and that still answers, is unidentified.
 			const fresh = await probe.listeners(signal);
 			if (isListed(fresh, port)) return visibleForeign(fresh);
 			return (await isTcpPortOpen(port, "127.0.0.1", 500, signal))

@@ -22,17 +22,6 @@ export function validateServices(
 	);
 	const resolved = new Map<string, ResolvedService>();
 	for (const [name, service] of Object.entries(config.services)) {
-		// An unknown preset is reported below, and resolves to nothing.
-		const docker = service.docker;
-		if (docker?.kind === "preset" && !isDockerPresetName(docker.preset))
-			continue;
-		try {
-			resolved.set(name, resolveService(name, service));
-		} catch (error) {
-			errors.push(getErrorMessage(error));
-		}
-	}
-	for (const [name, service] of Object.entries(config.services)) {
 		claimName(name, `services.${name}`);
 		if (service.port !== undefined) {
 			claimPort(service.port, `services.${name}.port`);
@@ -59,6 +48,7 @@ export function validateServices(
 		}
 
 		if (
+			service.kind !== "job" &&
 			service.port === undefined &&
 			(service.expose ||
 				service.urlTemplate ||
@@ -117,7 +107,22 @@ export function validateServices(
 					`Service "${name}" sets ${field}, which only a preset reads. Use docker: service.<preset>({ ${field} }), or put it in the image's environment and urlTemplate.`,
 				);
 
-		const resolvedService = resolved.get(name);
+		let resolvedService: ResolvedService | undefined;
+		if (
+			dockerConfig?.kind === "preset" &&
+			!isDockerPresetName(dockerConfig.preset)
+		) {
+			errors.push(
+				`Service "${name}" has invalid docker preset "${String(dockerConfig.preset)}". Valid presets: ${DOCKER_PRESET_NAMES.join(", ")}.`,
+			);
+		} else {
+			try {
+				resolvedService = resolveService(name, service);
+				resolved.set(name, resolvedService);
+			} catch (error) {
+				errors.push(getErrorMessage(error));
+			}
+		}
 		const containerPreset =
 			resolvedService?.kind === "container"
 				? resolvedService.preset
@@ -125,15 +130,6 @@ export function validateServices(
 		if (service.urlParams !== undefined && containerPreset !== "postgres") {
 			errors.push(
 				`Service "${name}" sets urlParams, which only service.postgres() supports.`,
-			);
-		}
-
-		if (
-			dockerConfig?.kind === "preset" &&
-			!isDockerPresetName(dockerConfig.preset)
-		) {
-			errors.push(
-				`Service "${name}" has invalid docker preset "${String(dockerConfig.preset)}". Valid presets: ${DOCKER_PRESET_NAMES.join(", ")}.`,
 			);
 		}
 
@@ -152,7 +148,7 @@ export function validateServices(
 			}
 
 			const existingOwner = derivedEnvOwners.get(envName);
-			if (existingOwner && existingOwner !== name) {
+			if (existingOwner) {
 				errors.push(
 					`Derived env var "${envName}" is declared by multiple services (${existingOwner}, ${name}). Rename one of them or use explicit service.env mappings.`,
 				);

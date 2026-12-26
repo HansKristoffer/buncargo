@@ -6,7 +6,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { isRecord, isString } from "hanzio";
+import { isRecord, isString, safeJsonParse } from "hanzio";
 import { git } from "../core/git";
 import {
 	arrayOf,
@@ -17,6 +17,7 @@ import {
 	optional,
 } from "../core/json-shape";
 import type { PrismaNewMigrationResult } from "../types";
+import { migrationFoldersAtRef } from "./migration-chain";
 
 /** Runs the Prisma CLI in `prisma.cwd`; its stderr goes to the terminal. */
 export type RunPrisma = (
@@ -56,16 +57,13 @@ const isFailure = object({
 	),
 });
 
+function parseJson(text: string): unknown {
+	const parsed = safeJsonParse(text);
+	return parsed.ok ? parsed.data : undefined;
+}
+
 type Answer<T> =
 	{ ok: true; result: T } | { ok: false; exitCode: number; code?: string };
-
-function parseJson(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
-}
 
 /** `error` of a `--json` document, as Prisma's own terminal output words it. */
 function describeFailure(error: Guarded<typeof isFailure>): string {
@@ -172,15 +170,9 @@ export function migrationEdgesAtRef(
 	ref: string,
 	known: ReadonlySet<string>,
 ): MigrationEdge[] | undefined {
-	const listed = git(appDir, ["ls-tree", "-r", "--name-only", ref, "--", "."]);
-	if (!listed.ok) return undefined;
-
-	const folders = listed.stdout
-		.split("\n")
-		.map((path) => /^([^/]+)\/migration\.json$/.exec(path)?.[1])
-		.filter((folder) => folder !== undefined)
-		.filter((folder) => !known.has(folder));
-	return folders.map((dirName) => {
+	const folders = migrationFoldersAtRef(appDir, ref, "migration.json");
+	const unknown = folders?.filter((folder) => !known.has(folder));
+	return unknown?.map((dirName) => {
 		const shown = git(appDir, ["show", `${ref}:./${dirName}/migration.json`]);
 		const manifest = shown.ok ? parseJson(shown.stdout) : undefined;
 		if (!isManifest(manifest)) {
@@ -345,15 +337,12 @@ export interface Prisma8Failure {
 	status: string;
 	/** The database has Prisma 7's `_prisma_migrations`. */
 	madeByPrisma7: boolean;
-	/** How this machine runs buncargo: `bunx buncargo`. */
-	cli: string;
 }
 
 /** The buncargo command that gets a dev database past a failed `db migrate`, if one does. */
 export function prisma8Advice({
 	status,
 	madeByPrisma7,
-	cli,
 }: Prisma8Failure): string | undefined {
 	const document = parseJson(status);
 	if (!isStatus(document)) return undefined;
@@ -361,15 +350,15 @@ export function prisma8Advice({
 	if (!app) return undefined;
 
 	if (app.origin === "unsigned" && madeByPrisma7) {
-		return `Prisma 7 made this database, so Prisma 8 has no record of it. Record it once, which changes no table: ${cli} prisma db sign (with newer migrations on top of the first, name the one it matches: ${cli} prisma db sign <migration folder>)`;
+		return `Prisma 7 made this database, so Prisma 8 has no record of it. Record it once, which changes no table: bunx buncargo prisma db sign (with newer migrations on top of the first, name the one it matches: bunx buncargo prisma db sign <migration folder>)`;
 	}
 
 	if (app.origin === "signature-not-in-graph") {
-		return `The database is at a contract this checkout's migrations do not have (another branch's, or the chain was rewritten). ${cli} prisma db update moves it to this checkout's contract and asks before losing data. Recreating it drops its data: ${cli} dev --reset --yes. Ask before running that.`;
+		return `The database is at a contract this checkout's migrations do not have (another branch's, or the chain was rewritten). bunx buncargo prisma db update moves it to this checkout's contract and asks before losing data. Recreating it drops its data: bunx buncargo dev --reset --yes. Ask before running that.`;
 	}
 
 	if (app.state === "no-path") {
-		return `The contract has changes no migration contains. Write one: ${cli} prisma migration new <name>. To try the change without a migration: ${cli} prisma db update`;
+		return `The contract has changes no migration contains. Write one: bunx buncargo prisma migration new <name>. To try the change without a migration: bunx buncargo prisma db update`;
 	}
 
 	return undefined;

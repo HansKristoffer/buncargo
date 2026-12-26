@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { markCheckoutTempDir } from "../core/checkout-temp-dirs";
 import { writeFileAtomicSync } from "../core/registry-file";
 import {
 	getProjectStateDir,
+	isInside,
 	isUnderExternalStateDir,
 	projectStateFilePath,
 } from "../core/state-paths";
@@ -30,11 +31,9 @@ export function getGeneratedComposePath(
 			? projectStateFilePath(root, GENERATED_COMPOSE_FILENAME)
 			: resolve(root, generatedFile);
 
-	const relativePath = relative(root, absolutePath);
-	const composeFileArg =
-		relativePath && !relativePath.startsWith("..") && !isAbsolute(relativePath)
-			? relativePath
-			: absolutePath;
+	const composeFileArg = isInside(root, absolutePath)
+		? relative(root, absolutePath)
+		: absolutePath;
 
 	return { absolutePath, composeFileArg };
 }

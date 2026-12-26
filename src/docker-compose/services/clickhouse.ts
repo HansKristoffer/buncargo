@@ -1,5 +1,5 @@
 import { mapValues } from "hanzio";
-import type { ServiceConfig } from "../../types";
+import type { BuiltInServiceEnvVarMap, ServiceConfig } from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceCredentialOptions,
@@ -10,10 +10,9 @@ import { composeLiteral } from "./shared";
 export type ClickhouseServiceOptions = PresetServiceCredentialOptions &
 	PresetServiceSecondaryPortOptions;
 
-export type ClickhouseServiceConfig = ServiceConfig<{
-	CLICKHOUSE_URL: "url";
-	CLICKHOUSE_NATIVE_PORT: "secondaryPort";
-}> & {
+export type ClickhouseServiceConfig = ServiceConfig<
+	BuiltInServiceEnvVarMap["clickhouse"]
+> & {
 	secondaryPort: number;
 } & { port: number };
 
@@ -35,10 +34,6 @@ export const clickhouseDockerService = defineDockerService<
 		port: 8123,
 		secondaryPort: NATIVE_PORT,
 		healthCheck: "http",
-	},
-	env: {
-		CLICKHOUSE_URL: "url",
-		CLICKHOUSE_NATIVE_PORT: "secondaryPort",
 	},
 	credentials: CREDENTIALS,
 	url: ({ host, port, credentials }) =>

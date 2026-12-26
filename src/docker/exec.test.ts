@@ -1,6 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { resolveServices } from "../config/resolve";
-import { waitForAllServices } from "../container-runtime/readiness";
 import { until } from "../core/test-env.testing";
 import { dockerRuntimeAdapter } from "./adapter";
 import { type FakeDockerReply, useFakeDocker } from "./fake-docker.testing";
@@ -30,32 +28,16 @@ function fixture(lookup: FakeDockerReply = {}, exec: FakeDockerReply = {}) {
 }
 
 describe("Docker service probes", () => {
-	it("checks a cold service without Compose or an already-healthy runtime snapshot", async () => {
+	it("finds the service's container by its labels, without Compose", async () => {
 		const { root, runtime, calls } = fixture();
-		// Exercise the `docker exec` readiness fallback explicitly (Docker's
-		// default `hostPortProbe: true` uses host-side wire probes for Postgres).
-		const execOnlyRuntime = {
-			...runtime,
-			capabilities: { ...runtime.capabilities, hostPortProbe: false },
-		};
-		await waitForAllServices(
-			resolveServices({
-				db: {
-					port: 5432,
-					serviceName: "postgres",
-					healthCheck: "pg_isready",
-					healthTimeout: 2000,
-				},
-			}),
-			{ db: 10232 },
-			{
-				runtime: execOnlyRuntime,
-				projectName: "new-worktree",
+		expect(
+			await runtime.exec({
 				root,
-				healthyServices: new Set(),
-				verbose: false,
-			},
-		);
+				projectName: "new-worktree",
+				serviceName: "postgres",
+				command: ["pg_isready"],
+			}),
+		).toBe(true);
 		expect(calls()).toEqual([
 			[
 				"ps",
@@ -70,15 +52,7 @@ describe("Docker service probes", () => {
 				"--format",
 				"{{.ID}}",
 			],
-			[
-				"exec",
-				"abcdef123456",
-				"pg_isready",
-				"-h",
-				"127.0.0.1",
-				"-U",
-				"postgres",
-			],
+			["exec", "abcdef123456", "pg_isready"],
 		]);
 	});
 

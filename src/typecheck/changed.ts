@@ -1,16 +1,7 @@
 import { isRecord } from "hanzio";
 import { git } from "../core/git";
-import { CONFIG_FILES } from "../loader/find-config-file";
+import { CONFIG_FILENAMES } from "../core/git-remote";
 import type { WorkspaceManifest } from "./workspaces";
-
-/**
- * `typecheck --changed`: which workspaces a change can break.
- *
- * A changed file selects the workspace that contains it, and every workspace
- * that depends on that one through its package.json, transitively: a change
- * to a shared package can break an app that only imports it. A change to a
- * {@link isRootWideFile} selects everything, the root config check included.
- */
 
 export interface WorkspaceNode {
 	path: string;
@@ -26,7 +17,7 @@ const ROOT_WIDE_FILE =
 
 /** A root file that shapes every program: a manifest, lockfile, root tsconfig or the dev config. */
 export function isRootWideFile(file: string): boolean {
-	return ROOT_WIDE_FILE.test(file) || CONFIG_FILES.includes(file);
+	return ROOT_WIDE_FILE.test(file) || CONFIG_FILENAMES.includes(file);
 }
 
 function containingPath(file: string, paths: ReadonlySet<string>) {
@@ -43,6 +34,11 @@ function containingPath(file: string, paths: ReadonlySet<string>) {
 	return paths.has(".") ? "." : undefined;
 }
 
+/**
+ * `typecheck --changed`: the workspaces holding a changed file, and every
+ * workspace depending on those, transitively. A {@link isRootWideFile}
+ * selects everything, the root config check included.
+ */
 export function selectChangedWorkspaces(
 	changedFiles: readonly string[],
 	graph: readonly WorkspaceNode[],
@@ -96,11 +92,9 @@ export function workspaceGraph(
 						path,
 						name: typeof pkg.name === "string" ? pkg.name : undefined,
 						dependencies: [
-							...new Set([
-								...keysOf(pkg.dependencies),
-								...keysOf(pkg.devDependencies),
-								...keysOf(pkg.peerDependencies),
-							]),
+							...keysOf(pkg.dependencies),
+							...keysOf(pkg.devDependencies),
+							...keysOf(pkg.peerDependencies),
 						],
 					},
 				]

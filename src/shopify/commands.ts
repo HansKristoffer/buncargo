@@ -3,11 +3,6 @@ import type { IntegrationCommand } from "../types";
 import { readShopifyAppConfig } from "./app-config";
 import { shopifyLogin } from "./cli";
 
-/**
- * `buncargo shopify <command>`. The app, preview and GraphiQL URLs are
- * labelled captures and the admin/store links are `describe` rows, so
- * `buncargo url` and `buncargo open` reach them like any other.
- */
 export function shopifyCommands(state: {
 	config: string;
 }): Record<string, IntegrationCommand> {

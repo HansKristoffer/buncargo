@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import {
-	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -11,13 +10,13 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { withFileLock } from "../src/core/file-lock";
 import { isProcessAlive } from "../src/core/process/lifecycle";
 import { readAllRuns } from "../src/core/run-registry";
 import { shellQuote } from "../src/core/shell-quote";
+import { fakeBinary, freePorts } from "../src/core/test-env.testing";
 import { clearDevEnvCache, loadDevEnv } from "../src/loader";
 import type { AnyDevEnvironment } from "../src/types";
 
@@ -29,14 +28,9 @@ const option = (name: string, fallback: number) =>
 	);
 const sessions = option("sessions", 200);
 const concurrency = option("concurrency", 4);
-const maxHeapGrowthMiB = option("max-heap-growth-mib", 24);
-const maxRssGrowthMiB = option("max-rss-growth-mib", 96);
-for (const value of [
-	sessions,
-	concurrency,
-	maxHeapGrowthMiB,
-	maxRssGrowthMiB,
-]) {
+const MAX_HEAP_GROWTH_MIB = 24;
+const MAX_RSS_GROWTH_MIB = 96;
+for (const value of [sessions, concurrency]) {
 	assert(
 		Number.isInteger(value) && value > 0,
 		"Stress options must be positive integers",
@@ -72,20 +66,6 @@ function memory() {
 	return { heapUsed, rss, descriptors: descriptors() };
 }
 
-async function unusedPort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve, reject) => {
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", resolve);
-	});
-
-	const address = server.address();
-	assert(address && typeof address !== "string");
-
-	await new Promise<void>((resolve) => server.close(() => resolve()));
-	return address.port;
-}
-
 /**
  * No deadline of its own: on a loaded runner an app can take seconds to start,
  * and the caller's timeout (the test's, the CI job's) bounds a real hang.
@@ -102,7 +82,7 @@ interface Fixture {
 	pids(): number[];
 }
 
-async function prepare(index: number): Promise<Fixture> {
+function prepare(index: number): Fixture {
 	const checkout = join(root, `project-${index}`);
 	mkdirSync(checkout);
 	const log = join(checkout, "pids");
@@ -118,14 +98,15 @@ async function prepare(index: number): Promise<Fixture> {
 	`,
 	);
 
+	const [webPort, blockedPort] = freePorts(2);
 	const command = `${shellQuote(process.execPath)} ${shellQuote(join(checkout, "app.ts"))}`;
 	writeFileSync(
 		join(checkout, "dev.config.ts"),
 		`export default {
 		projectPrefix: "stress-${index}", services: {},
 		apps: {
-			web: {port:${await unusedPort()},host:"127.0.0.1",devCommand:${JSON.stringify(command)},healthEndpoint:"/"},
-			blocked: {port:${await unusedPort()},host:"127.0.0.1",devCommand:${JSON.stringify(command)},healthEndpoint:"/",staticEnv:{BLOCKED:"1"}},
+			web: {port:${webPort},host:"127.0.0.1",devCommand:${JSON.stringify(command)},healthEndpoint:"/"},
+			blocked: {port:${blockedPort},host:"127.0.0.1",devCommand:${JSON.stringify(command)},healthEndpoint:"/",staticEnv:{BLOCKED:"1"}},
 			worker: {kind:"worker",devCommand:${JSON.stringify(command)}}
 		}, options:{verbose:false,worktreeIsolation:false}
 	};`,
@@ -233,12 +214,11 @@ try {
 	mkdirSync(binaries);
 
 	for (const name of ["docker", "container"]) {
-		const binary = join(binaries, name);
-		writeFileSync(
-			binary,
-			`#!/bin/sh\necho invoked >> ${shellQuote(join(root, "runtime-called"))}\nexit 1\n`,
+		fakeBinary(
+			binaries,
+			name,
+			`echo invoked >> ${shellQuote(join(root, "runtime-called"))}\nexit 1\n`,
 		);
-		chmodSync(binary, 0o700);
 	}
 
 	process.env.HOME = home;
@@ -247,8 +227,8 @@ try {
 	process.env.BUNCARGO_PORT_OFFSET = "0";
 	delete process.env.BUNCARGO_CONNECT_TOKENS;
 
-	const fixtures = await Promise.all(
-		Array.from({ length: concurrency }, (_, index) => prepare(index)),
+	const fixtures = Array.from({ length: concurrency }, (_, index) =>
+		prepare(index),
 	);
 
 	// Warm the loader, FFI locks and process machinery before measuring retained memory.
@@ -310,11 +290,11 @@ try {
 		1024 ** 2;
 
 	assert(
-		heapGrowthMiB <= maxHeapGrowthMiB,
+		heapGrowthMiB <= MAX_HEAP_GROWTH_MIB,
 		`Retained heap grew by ${heapGrowthMiB.toFixed(1)} MiB`,
 	);
 	assert(
-		rssGrowthMiB <= maxRssGrowthMiB,
+		rssGrowthMiB <= MAX_RSS_GROWTH_MIB,
 		`RSS grew by ${rssGrowthMiB.toFixed(1)} MiB`,
 	);
 	if (baseline.descriptors !== undefined && final.descriptors !== undefined) {

@@ -1,6 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { getOffsetClaimsPath, type OffsetClaim } from "./offset-claims";
+import {
+	claimOffset,
+	getOffsetClaimsPath,
+	markOffsetClaimsReclaimed,
+	type OffsetClaim,
+	readAllOffsetClaims,
+	withOffsetClaimsLock,
+} from "./offset-claims";
 import { writeJsonDocumentSync } from "./registry-file";
 
 /**
@@ -8,6 +15,28 @@ import { writeJsonDocumentSync } from "./registry-file";
  * 90 blocks (100 to 9000), which three claims can fill.
  */
 export const FULL_RANGE_BASE_PORT = 30000;
+
+/** The claim a run on the block at `offset` left behind. */
+export function pinClaim(
+	root: string,
+	projectName: string,
+	offset: number,
+	ports: number[],
+): void {
+	withOffsetClaimsLock(() => claimOffset({ root, offset, ports, projectName }));
+}
+
+/** A claim that gave its block up: a full range reclaimed it, or its run was torn down. */
+export async function releasedClaim(
+	root: string,
+	projectName: string,
+	offset: number,
+	ports: number[],
+): Promise<void> {
+	pinClaim(root, projectName, offset, ports);
+	const claim = readAllOffsetClaims()[root];
+	await markOffsetClaimsReclaimed({ [root]: claim }, new Date().toISOString());
+}
 
 /**
  * Fill every block from 100 to 9000 with the claims of three existing

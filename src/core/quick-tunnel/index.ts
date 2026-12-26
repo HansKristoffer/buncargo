@@ -15,13 +15,10 @@ import { ensureCloudflared } from "./install";
 /** True when trycloudflare.com is overloaded / rate-limited or returns non-JSON (cloudflared then errors on unmarshal). */
 export function isRetryableQuickTunnelError(message: string): boolean {
 	return (
+		// Newer cloudflared releases print only the status of a rate limit.
 		message.includes("429") ||
-		message.includes("Too Many Requests") ||
 		// Plain-text "error" or HTML error pages, see cloudflare/cloudflared#972
 		message.includes("failed to unmarshal quick Tunnel") ||
-		message.includes("failed to unmarshall quick Tunnel") ||
-		message.includes("Error unmarshaling QuickTunnel") ||
-		message.includes("invalid character '<'") ||
 		message.includes("quick tunnel URL timed out")
 	);
 }

@@ -8,23 +8,26 @@ import {
 	resolveService,
 	resolveServices,
 } from "../config/resolve";
-import { SERVICE_WATCH_INTERVAL_MS } from "../container-runtime";
+import {
+	type ContainerRuntimeAdapter,
+	SERVICE_WATCH_INTERVAL_MS,
+} from "../container-runtime";
 import {
 	fakeRuntime,
 	runtimeContainer,
 } from "../container-runtime/fake-runtime.testing";
 import { waitForDevServers } from "../core/network";
 import { readRemovals } from "../core/removal-log";
-import { buildRunEntry, publishRun, retireRuns } from "../core/run-registry";
+import { publishRun, retireRuns } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import { InfisicalLoginError } from "../core/secrets/errors";
-import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
+import { useFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../core/secrets/fetch";
-import { loadScopeSecrets, resolveScopes } from "../core/secrets/index";
+import { fetchScopeSecrets, resolveScopes } from "../core/secrets/index";
 import {
 	freePorts,
 	NOT_CI,
 	until,
-	useEnv,
 	useTempDirs,
 	useTempHome,
 	withEnv,
@@ -68,6 +71,9 @@ function fixture(
 		},
 		up: async () => {
 			events.push("up");
+		},
+		down: async () => {
+			events.push("down");
 		},
 	});
 	const config = {
@@ -129,7 +135,7 @@ function fixture(
 		output: TERMINAL_OUTPUT,
 		assignedPortTargets: () => ({}),
 		adoptAssignedPorts: () => {},
-		closeEgressProxy: async () => {},
+		setEgressProxy: async () => {},
 		projectNode: undefined,
 		...where,
 	};
@@ -137,7 +143,6 @@ function fixture(
 	const envVars = {
 		getHookContext: () => ({}),
 		buildEnvVars: () => ({}),
-		buildAppEnvVarsMap: () => ({ web: {} }),
 		buildAppEnvVars: () => ({}),
 		buildPreflightAppEnv: () => ({}),
 		exec: async (command: string) => {
@@ -216,6 +221,44 @@ function fixture(
 
 const tempDir = useTempDirs();
 
+const QUIET = { verbose: false, wait: false } as const;
+const PREPARE_ONLY = { ...QUIET, startServers: false } as const;
+const CONTAINERS_ONLY = { ...PREPARE_ONLY, prepare: "containers" } as const;
+/** An app start in development, whatever `CI` says. */
+const OVERLAP = { ...QUIET, watchdog: false, productionBuild: false } as const;
+
+/** A {@link fixture} whose containers can come up beside a service-free `admin`, `api` needing `db`. */
+function overlapFixture(up: ContainerRuntimeAdapter["up"] = async () => {}) {
+	const runtime = fakeRuntime({ containers: async () => [], up });
+	const value = fixture({ root: tempDir("buncargo-overlap-"), runtime });
+	const { ctx } = value;
+	ctx.config.prisma = undefined;
+	ctx.config.hooks = undefined;
+	ctx.config.seed = undefined;
+	ctx.apps = resolveApps({
+		admin: { kind: "worker", devCommand: "true" },
+		api: { kind: "worker", requiredServices: ["db"], devCommand: "true" },
+	});
+	return value;
+}
+
+/** A {@link fixture} in `root` whose database Prisma 7 applied `migrations` to. */
+async function migratedFixture(root: string, migrations: readonly string[]) {
+	const { Database } = await import("bun:sqlite");
+	const file = join(root, "db.sqlite");
+	const db = new Database(file);
+	db.run(
+		"CREATE TABLE _prisma_migrations (migration_name TEXT, finished_at TEXT, rolled_back_at TEXT)",
+	);
+	for (const name of migrations) {
+		db.run("INSERT INTO _prisma_migrations VALUES (?, '2025-01-01', NULL)", [
+			name,
+		]);
+	}
+	db.close();
+	return fixture({ root, loopbackUrls: { db: `sqlite://${file}` } });
+}
+
 describe("startup modes and hooks", () => {
 	it("containers-only skips bootstrap, migrations, generation, seed, and server hooks", async () => {
 		const { ctx, events, lifecycle } = fixture();
@@ -225,12 +268,7 @@ describe("startup modes and hooks", () => {
 				events.push("bootstrap");
 			},
 		};
-		await lifecycle.start({
-			prepare: "containers",
-			startServers: false,
-			verbose: false,
-			wait: false,
-		});
+		await lifecycle.start(CONTAINERS_ONLY);
 		// The claim precedes the first container, so the sweep never sees one
 		// unowned, and the watchdog is ensured right behind it.
 		expect(events).toEqual(["claim", "watchdog", "artifact", "runtime", "up"]);
@@ -238,12 +276,7 @@ describe("startup modes and hooks", () => {
 
 	it("migrate-only applies migrations without generation or seeds", async () => {
 		const { events, lifecycle } = fixture();
-		await lifecycle.start({
-			prepare: "migrate",
-			startServers: false,
-			verbose: false,
-			wait: false,
-		});
+		await lifecycle.start({ ...PREPARE_ONLY, prepare: "migrate" });
 		expect(events).toEqual([
 			"claim",
 			"watchdog",
@@ -257,7 +290,7 @@ describe("startup modes and hooks", () => {
 
 	it("library preparation does not fire server hooks without servers", async () => {
 		const { events, lifecycle } = fixture();
-		await lifecycle.start({ startServers: false, verbose: false, wait: false });
+		await lifecycle.start(PREPARE_ONLY);
 		expect(events).toEqual([
 			"claim",
 			"watchdog",
@@ -274,7 +307,7 @@ describe("startup modes and hooks", () => {
 
 	it("fires server hooks once around server readiness", async () => {
 		const { events, lifecycle } = fixture();
-		await lifecycle.start({ verbose: false, wait: false });
+		await lifecycle.start(QUIET);
 		expect(events.slice(-2)).toEqual(["before", "after"]);
 		expect(events.filter((event) => event === "before")).toHaveLength(1);
 		expect(events.filter((event) => event === "after")).toHaveLength(1);
@@ -284,7 +317,7 @@ describe("startup modes and hooks", () => {
 		const { ctx, events, lifecycle } = fixture();
 		if (!ctx.config.prisma) throw new Error("fixture needs prisma");
 		ctx.config.prisma.generateCheck = () => false;
-		await lifecycle.start({ startServers: false, verbose: false, wait: false });
+		await lifecycle.start(PREPARE_ONLY);
 		expect(events).toContain("migrate");
 		expect(events).not.toContain("generate");
 	});
@@ -299,11 +332,7 @@ describe("startup modes and hooks", () => {
 			if (!ctx.config.prisma) throw new Error("fixture needs prisma");
 			Object.assign(ctx, { root });
 			Object.assign(ctx.config.prisma, { generateCheck: "schema-hash" });
-			await lifecycle.start({
-				startServers: false,
-				verbose: false,
-				wait: false,
-			});
+			await lifecycle.start(PREPARE_ONLY);
 			return events.includes("generate");
 		};
 		expect(await startIn()).toBe(true);
@@ -313,22 +342,12 @@ describe("startup modes and hooks", () => {
 	});
 
 	it("a library start ensures the watchdog unless told not to", async () => {
-		// Only the CLI used to start one, so a script that started containers
-		// and then crashed left them for somebody's next CLI command.
 		const { events, lifecycle } = fixture();
-		await lifecycle.start({
-			prepare: "containers",
-			startServers: false,
-			verbose: false,
-			wait: false,
-			watchdog: false,
-		});
+		await lifecycle.start({ ...CONTAINERS_ONLY, watchdog: false });
 		expect(events).toEqual(["claim", "artifact", "runtime", "up"]);
 	});
 
 	it("an app-only start ensures the watchdog once its apps are up, unless told not to", async () => {
-		// The watchdog lists live runs to BuncargoBar on the tailnet, and a run
-		// without containers is in the registry for its apps alone.
 		for (const watchdog of [true, false]) {
 			const { ctx, events, lifecycle } = fixture();
 			ctx.apps.site = resolveApp({
@@ -344,16 +363,8 @@ describe("startup modes and hooks", () => {
 	});
 
 	it("an explicit stop retires the claim rather than holding it, and records the removal", async () => {
-		const { ctx, events, lifecycle } = fixture();
-		ctx.runtime.down = async () => {
-			events.push("down");
-		};
-		await lifecycle.start({
-			prepare: "containers",
-			startServers: false,
-			verbose: false,
-			wait: false,
-		});
+		const { events, lifecycle } = fixture();
+		await lifecycle.start(CONTAINERS_ONLY);
 		await lifecycle.stop({ verbose: false });
 		// The containers are gone, so there is nothing to hold them for, and a
 		// throwaway environment's block goes back.
@@ -372,28 +383,16 @@ describe("startup modes and hooks", () => {
 
 	it("keeps the services another live run of the project uses, and tears them down with force", async () => {
 		const { ctx, events, lifecycle } = fixture();
-		ctx.runtime.down = async () => {
-			events.push("down");
-		};
-		// A second run in this checkout, claimed as every run claims before
-		// its first container: two `ci` runs once shared one project, and the
-		// first to finish removed the other's database mid-test.
-		const other = buildRunEntry({
+		// A second run in this checkout, as two `ci` runs are.
+		const other = ownRunEntry({
 			sessionId: "other-run",
 			projectPrefix: "test",
 			projectName: ctx.projectName,
 			root: ctx.root,
-			isWorktree: false,
 		});
 		await publishRun(other);
 		try {
-			const start = () =>
-				lifecycle.start({
-					prepare: "containers",
-					startServers: false,
-					verbose: false,
-					wait: false,
-				});
+			const start = () => lifecycle.start(CONTAINERS_ONLY);
 			await start();
 			await lifecycle.stop({ verbose: false });
 			// Released for the other run, its block and containers intact.
@@ -410,9 +409,6 @@ describe("startup modes and hooks", () => {
 
 	it("stops the apps, their leases, the containers and the entry when beforeStop throws, then rejects with its error", async () => {
 		const { ctx, events, lifecycle } = fixture();
-		ctx.runtime.down = async () => {
-			events.push("down");
-		};
 		const hookFailed = new Error("beforeStop failed");
 		ctx.config.hooks = {
 			beforeStop: async () => {
@@ -420,7 +416,7 @@ describe("startup modes and hooks", () => {
 			},
 		};
 		ctx.apps.web.devCommand = "sleep 60";
-		const pids = await lifecycle.start({ verbose: false, wait: false });
+		const pids = await lifecycle.start(QUIET);
 		const app = pids?.web;
 		if (app === undefined) throw new Error("web did not start");
 
@@ -438,7 +434,6 @@ describe("startup modes and hooks", () => {
 	});
 
 	it("says once that the watchdog did not start, where the run's service changes are said", async () => {
-		// Swallowed, a missing runner left nothing sweeping until a `ls`.
 		const { lifecycle, runClaim, serviceWatch } = fixture();
 		const said: [string, boolean][] = [];
 		serviceWatch.report((message, problem) => said.push([message, problem]));
@@ -448,12 +443,7 @@ describe("startup modes and hooks", () => {
 			return attempt;
 		};
 		for (const _ of [1, 2]) {
-			await lifecycle.start({
-				prepare: "containers",
-				startServers: false,
-				verbose: false,
-				wait: false,
-			});
+			await lifecycle.start(CONTAINERS_ONLY);
 			// Settles after the lifecycle's own handler, attached first.
 			await attempt.catch(() => {});
 		}
@@ -461,30 +451,20 @@ describe("startup modes and hooks", () => {
 	});
 
 	it("stop tears down the containers a start brought up, whatever a later start selected", async () => {
-		const { ctx, events, lifecycle } = fixture();
-		ctx.runtime.down = async () => {
-			events.push("down");
-		};
-		const containersOnly = {
-			prepare: "containers",
-			startServers: false,
-			verbose: false,
-			wait: false,
-		} as const;
-		await lifecycle.start(containersOnly);
-		await lifecycle.start({ ...containersOnly, onlyServices: [] });
+		const { events, lifecycle } = fixture();
+		await lifecycle.start(CONTAINERS_ONLY);
+		await lifecycle.start({ ...CONTAINERS_ONLY, onlyServices: [] });
 		await lifecycle.stop({ verbose: false });
 		expect(events.slice(-3)).toEqual(["down", "retire", "release claim"]);
 
 		// Once torn down, a start of no services leaves containers alone.
 		events.length = 0;
-		await lifecycle.start({ ...containersOnly, onlyServices: [] });
+		await lifecycle.start({ ...CONTAINERS_ONLY, onlyServices: [] });
 		await lifecycle.stop({ verbose: false });
 		expect(events).not.toContain("down");
 	});
 
 	it("reads as running with every service up, a finished job included", async () => {
-		// A job's container exits once it has run, which read as not running.
 		const { ctx, lifecycle } = fixture();
 		ctx.services.schema = resolveService("schema", {
 			kind: "job",
@@ -497,12 +477,7 @@ describe("startup modes and hooks", () => {
 				labels: { project: ctx.projectName, service: "schema" },
 			}),
 		];
-		await lifecycle.start({
-			prepare: "containers",
-			startServers: false,
-			verbose: false,
-			wait: false,
-		});
+		await lifecycle.start(CONTAINERS_ONLY);
 		expect(await lifecycle.isRunning()).toBe(true);
 
 		ctx.runtime.containers = async () => [
@@ -537,7 +512,7 @@ describe("withServices", () => {
 		const order: string[] = [];
 		const result = await lifecycle.withServices(
 			["db"],
-			{ verbose: false, wait: false, watchdog: false },
+			{ ...QUIET, watchdog: false },
 			async () => {
 				order.push(...events);
 				return 7;
@@ -549,7 +524,7 @@ describe("withServices", () => {
 
 		events.length = 0;
 		await expect(
-			lifecycle.withServices(["db"], { verbose: false, wait: false }, () =>
+			lifecycle.withServices(["db"], QUIET, () =>
 				Promise.reject(new Error("tests failed")),
 			),
 		).rejects.toThrow("tests failed");
@@ -557,18 +532,10 @@ describe("withServices", () => {
 	});
 
 	it("tears the services down instead with after: stop", async () => {
-		const { ctx, events, lifecycle } = fixture();
-		ctx.runtime.down = async () => {
-			events.push("down");
-		};
+		const { events, lifecycle } = fixture();
 		await lifecycle.withServices(
 			["db"],
-			{
-				verbose: false,
-				wait: false,
-				watchdog: false,
-				after: { stop: { removeVolumes: true } },
-			},
+			{ ...QUIET, watchdog: false, after: { stop: { removeVolumes: true } } },
 			async () => {},
 		);
 		expect(events.slice(-3)).toEqual(["down", "retire", "release claim"]);
@@ -581,13 +548,7 @@ describe("withServices", () => {
 		// that into its exit code rather than a thrown start.
 		const outcome = await lifecycle.withServices(
 			["db"],
-			{
-				prepare: "all",
-				seed: "force",
-				verbose: false,
-				wait: false,
-				watchdog: false,
-			},
+			{ ...QUIET, prepare: "all", seed: "force", watchdog: false },
 			async ({ seed }) => seed,
 		);
 		expect(outcome).toMatchObject({ status: "failed" });
@@ -625,12 +586,7 @@ describe("production or development, in CI", () => {
 		const value = fixture();
 		const modes = recordModes(value);
 		await withCi(() =>
-			value.lifecycle.start({
-				startServers: false,
-				wait: false,
-				verbose: false,
-				watchdog: false,
-			}),
+			value.lifecycle.start({ ...PREPARE_ONLY, watchdog: false }),
 		);
 		// The caller's own processes (the CLI's dev servers, `exec`) are
 		// development: the containers and migrations must not be production.
@@ -642,9 +598,7 @@ describe("production or development, in CI", () => {
 	it("a start that runs the servers is production throughout", async () => {
 		const value = fixture();
 		const modes = recordModes(value);
-		await withCi(() =>
-			value.lifecycle.start({ wait: false, verbose: false, watchdog: false }),
-		);
+		await withCi(() => value.lifecycle.start({ ...QUIET, watchdog: false }));
 		expect(modes).toContain("containers:true");
 		expect(modes).toContain("migrate:true");
 		expect(modes).toContain("web:true");
@@ -667,7 +621,7 @@ it("rejects missing library app directories before starting containers", async (
 	expect(events).toEqual([]);
 });
 
-it("runs bootstrap before Prisma and supplies expanded selection", async () => {
+it("runs bootstrap before Prisma", async () => {
 	const { ctx, events, lifecycle } = fixture();
 	ctx.config.hooks = {
 		...ctx.config.hooks,
@@ -675,7 +629,7 @@ it("runs bootstrap before Prisma and supplies expanded selection", async () => {
 			events.push("bootstrap");
 		},
 	};
-	await lifecycle.start({ startServers: false, wait: false, verbose: false });
+	await lifecycle.start(PREPARE_ONLY);
 	expect(events.indexOf("bootstrap")).toBeLessThan(
 		events.indexOf("bunx --no-install prisma migrate deploy"),
 	);
@@ -688,9 +642,9 @@ it("bootstrap failure prevents automatic and custom migrations", async () => {
 			throw new Error("bootstrap failed");
 		},
 	};
-	await expect(
-		lifecycle.start({ startServers: false, wait: false, verbose: false }),
-	).rejects.toThrow("bootstrap failed");
+	await expect(lifecycle.start(PREPARE_ONLY)).rejects.toThrow(
+		"bootstrap failed",
+	);
 	expect(events).not.toContain("bunx --no-install prisma migrate deploy");
 	expect(events).not.toContain("migrate");
 });
@@ -709,7 +663,7 @@ it("starts services requiring preparation after migrations and seeds using one a
 	ctx.runtime.up = async (request) => {
 		events.push(`up:${request.serviceNames.join(",")}:${!!request.noDeps}`);
 	};
-	await lifecycle.start({ startServers: false, wait: false, verbose: false });
+	await lifecycle.start(PREPARE_ONLY);
 	expect(events.indexOf("up:db:false")).toBeLessThan(events.indexOf("migrate"));
 	expect(events.indexOf("up:sync:true")).toBeGreaterThan(
 		events.indexOf("seed check"),
@@ -727,12 +681,7 @@ it("cancels a pending bootstrap before migrations can start", async () => {
 		},
 	};
 	await expect(
-		lifecycle.start({
-			startServers: false,
-			wait: false,
-			verbose: false,
-			signal: controller.signal,
-		}),
+		lifecycle.start({ ...PREPARE_ONLY, signal: controller.signal }),
 	).rejects.toThrow("cancel bootstrap");
 	expect(events).not.toContain("bunx --no-install prisma migrate deploy");
 	expect(events).not.toContain("migrate");
@@ -748,13 +697,7 @@ it("onlyServices starts just those services, with no app selecting them", async 
 	ctx.runtime.up = async (request) => {
 		events.push(`up:${request.serviceNames.join(",")}`);
 	};
-	await lifecycle.start({
-		onlyServices: ["cache"],
-		prepare: "containers",
-		startServers: false,
-		wait: false,
-		verbose: false,
-	});
+	await lifecycle.start({ ...CONTAINERS_ONLY, onlyServices: ["cache"] });
 	expect(events).toContain("up:cache");
 	expect(events).not.toContain("up:db");
 });
@@ -762,13 +705,10 @@ it("onlyServices starts just those services, with no app selecting them", async 
 describe("Infisical secrets at start", () => {
 	// Sessions and secrets are cached under HOME: each test starts with none.
 	useTempHome();
-	// Each test points it at its own fake Infisical.
-	useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+	const fakeInfisical = useFakeInfisical();
 
 	it("starts selected scope fetches before container preparation and skips containers-only", async () => {
-		const fake = startFakeInfisical();
-		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-		clearScopeSecretsCache();
+		const fake = fakeInfisical();
 		fake.projects.app = { secrets: { KEY: "app" } };
 		fake.projects.preparation = { secrets: { KEY: "preparation" } };
 		const { ctx, lifecycle } = fixture();
@@ -779,13 +719,7 @@ describe("Infisical secrets at start", () => {
 		web.secrets = appScope;
 		const runtimeStart = ctx.runtime.ensureRunning;
 		try {
-			await lifecycle.start({
-				prepare: "containers",
-				startServers: false,
-				wait: false,
-				verbose: false,
-				watchdog: false,
-			});
+			await lifecycle.start({ ...CONTAINERS_ONLY, watchdog: false });
 			expect(fake.cliCalls()).toEqual([]);
 			ctx.runtime.ensureRunning = async () => {
 				await until(() => fake.requests.length >= 2, {
@@ -793,59 +727,43 @@ describe("Infisical secrets at start", () => {
 				});
 				expect(fake.requests).toHaveLength(2);
 			};
-			await lifecycle.start({
-				startServers: false,
-				wait: false,
-				verbose: false,
-				watchdog: false,
-			});
+			await lifecycle.start({ ...PREPARE_ONLY, watchdog: false });
 			await Promise.all(
 				[ctx.config.secrets, appScope].map((scope) => {
 					const resolved = resolveScopes(scope, undefined)[0];
-					return resolved && loadScopeSecrets(resolved);
+					return resolved && fetchScopeSecrets(resolved);
 				}),
 			);
 			expect(fake.cliCalls()).toHaveLength(1);
 		} finally {
 			ctx.runtime.ensureRunning = runtimeStart;
-			clearScopeSecretsCache();
-			fake.stop();
 		}
 	});
 
 	it("stops on an expired Infisical session before the claim or any container", async () => {
-		const fake = startFakeInfisical({ cliLogin: "prompt" });
-		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-		clearScopeSecretsCache();
+		const fake = fakeInfisical({ cliLogin: "prompt" });
 		const { ctx, events, lifecycle } = fixture();
 		ctx.config.secrets = { projectId: "p1", siteUrl: fake.siteUrl };
-		try {
-			// A developer's machine: CI and an exported token only warn.
-			const failure = await withEnv(
-				{ ...NOT_CI, INFISICAL_TOKEN: undefined },
-				() =>
-					lifecycle
-						.start({ startServers: false, verbose: false, watchdog: false })
-						.catch((error: unknown) => error),
-			);
+		// A developer's machine: CI and an exported token only warn.
+		const failure = await withEnv(
+			{ ...NOT_CI, INFISICAL_TOKEN: undefined },
+			() =>
+				lifecycle
+					.start({ startServers: false, verbose: false, watchdog: false })
+					.catch((error: unknown) => error),
+		);
 
-			expect(failure).toBeInstanceOf(InfisicalLoginError);
-			expect((failure as InfisicalLoginError).message).toContain(
-				`infisical login --domain=${fake.siteUrl}`,
-			);
-			expect(events).not.toContain("claim");
-			expect(events).not.toContain("runtime");
-		} finally {
-			clearScopeSecretsCache();
-			fake.stop();
-		}
+		expect(failure).toBeInstanceOf(InfisicalLoginError);
+		expect((failure as InfisicalLoginError).message).toContain(
+			`infisical login --domain=${fake.siteUrl}`,
+		);
+		expect(events).not.toContain("claim");
+		expect(events).not.toContain("runtime");
 	});
 
 	it("fails fast on HTTP 401 and missing required secrets before claiming or starting any container", async () => {
-		const fake = startFakeInfisical();
+		const fake = fakeInfisical();
 		fake.projects.p1 = { secrets: { PRESENT: "ok" } };
-		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-		clearScopeSecretsCache();
 		const { ctx, events, lifecycle } = fixture();
 		const web = ctx.apps.web;
 		if (!web) throw new Error("fixture needs web");
@@ -856,55 +774,45 @@ describe("Infisical secrets at start", () => {
 			siteUrl: fake.siteUrl,
 			required: ["MISSING_KEY"],
 		};
-		try {
-			await withEnv({ ...NOT_CI, INFISICAL_TOKEN: undefined }, async () => {
-				await expect(
-					lifecycle.start({ verbose: false, watchdog: false }),
-				).rejects.toThrow(/Required secrets are missing:\n\s+web: MISSING_KEY/);
-				expect(events).not.toContain("claim");
-				expect(events).not.toContain("runtime");
+		await withEnv({ ...NOT_CI, INFISICAL_TOKEN: undefined }, async () => {
+			await expect(
+				lifecycle.start({ verbose: false, watchdog: false }),
+			).rejects.toThrow(/Required secrets are missing:\n\s+web: MISSING_KEY/);
+			expect(events).not.toContain("claim");
+			expect(events).not.toContain("runtime");
 
-				// Revoked CLI token returning HTTP 401 also stops before containers.
-				clearScopeSecretsCache();
-				fake.revokeSession();
-				const failure = await lifecycle
-					.start({ verbose: false, watchdog: false })
-					.catch((error: unknown) => error);
-				expect(failure).toBeInstanceOf(InfisicalLoginError);
-				expect((failure as InfisicalLoginError).message).toContain("HTTP 401");
-				expect(events).not.toContain("claim");
-				expect(events).not.toContain("runtime");
-			});
-		} finally {
+			// Revoked CLI token returning HTTP 401 also stops before containers.
 			clearScopeSecretsCache();
-			fake.stop();
-		}
+			fake.revokeSession();
+			const failure = await lifecycle
+				.start({ verbose: false, watchdog: false })
+				.catch((error: unknown) => error);
+			expect(failure).toBeInstanceOf(InfisicalLoginError);
+			expect((failure as InfisicalLoginError).message).toContain("HTTP 401");
+			expect(events).not.toContain("claim");
+			expect(events).not.toContain("runtime");
+		});
 	});
+});
 
-	it("tears down freshly started containers without removing volumes when boot fails during preparation", async () => {
-		const { ctx, events, lifecycle } = fixture();
-		let removedVolumes: boolean | undefined;
-		ctx.runtime.down = async (req) => {
-			removedVolumes = req.removeVolumes;
-			events.push("down");
-		};
-		ctx.config.hooks = {
-			beforeMigrations: async () => {
-				throw new Error("migration preflight failed");
-			},
-		};
+it("tears down freshly started containers without removing volumes when boot fails during preparation", async () => {
+	const { ctx, events, lifecycle } = fixture();
+	let removedVolumes: boolean | undefined;
+	ctx.runtime.down = async (req) => {
+		removedVolumes = req.removeVolumes;
+		events.push("down");
+	};
+	ctx.config.hooks = {
+		beforeMigrations: async () => {
+			throw new Error("migration preflight failed");
+		},
+	};
 
-		await expect(
-			lifecycle.start({
-				startServers: false,
-				wait: false,
-				verbose: false,
-				watchdog: false,
-			}),
-		).rejects.toThrow("migration preflight failed");
-		expect(events).toContain("down");
-		expect(removedVolumes).toBe(false);
-	});
+	await expect(
+		lifecycle.start({ ...PREPARE_ONLY, watchdog: false }),
+	).rejects.toThrow("migration preflight failed");
+	expect(events).toContain("down");
+	expect(removedVolumes).toBe(false);
 });
 
 it("keeps preparation services serial when seed.beforeApps opts into overlap", async () => {
@@ -980,10 +888,8 @@ it("skips a seed whose afterApps the selection leaves out, and says so", async (
 	}
 });
 
-// A database Prisma 7 made keeps `_prisma_migrations`, all applied: read as
-// today's state it would skip Prisma 8's migrations, or call the chain squashed.
+// A database Prisma 7 made keeps `_prisma_migrations`, all applied.
 it("runs Prisma 8's migrations whatever Prisma 7 recorded, and names db sign when they fail", async () => {
-	const { Database } = await import("bun:sqlite");
 	const root = tempDir("buncargo-prisma8-");
 	const prismaDir = join(root, "packages/prisma");
 	mkdirSync(join(prismaDir, "node_modules/prisma"), { recursive: true });
@@ -991,19 +897,9 @@ it("runs Prisma 8's migrations whatever Prisma 7 recorded, and names db sign whe
 		join(prismaDir, "node_modules/prisma/package.json"),
 		JSON.stringify({ name: "prisma", version: "8.0.1" }),
 	);
-	const file = join(root, "db.sqlite");
-	const db = new Database(file);
-	db.run(
-		"CREATE TABLE _prisma_migrations (migration_name TEXT, finished_at TEXT, rolled_back_at TEXT)",
-	);
-	db.run(
-		"INSERT INTO _prisma_migrations VALUES ('20240101000000_init', '2025-01-01', NULL)",
-	);
-	db.close();
-	const { envVars, lifecycle } = fixture({
-		root,
-		loopbackUrls: { db: `sqlite://${file}` },
-	});
+	const { envVars, lifecycle } = await migratedFixture(root, [
+		"20240101000000_init",
+	]);
 	const status = {
 		result: {
 			spaces: [{ spaceId: "app", origin: "unsigned", state: "pending" }],
@@ -1024,9 +920,7 @@ it("runs Prisma 8's migrations whatever Prisma 7 recorded, and names db sign whe
 	const messages: string[] = [];
 	console.error = (message) => messages.push(String(message));
 	try {
-		await expect(
-			lifecycle.start({ startServers: false, wait: false, verbose: false }),
-		).rejects.toThrow();
+		await expect(lifecycle.start(PREPARE_ONLY)).rejects.toThrow();
 	} finally {
 		console.error = error;
 	}
@@ -1035,27 +929,15 @@ it("runs Prisma 8's migrations whatever Prisma 7 recorded, and names db sign whe
 	expect(messages.join("\n")).not.toContain("--reset");
 });
 
-// `migrate deploy` against a database that applied migrations the checkout
-// lost fails without saying why, and only a reset gets past it.
 it("names a squashed chain when the Prisma deploy fails", async () => {
-	const { Database } = await import("bun:sqlite");
 	const root = tempDir("buncargo-squashed-");
 	const migrations = join(root, "packages/prisma/prisma/migrations");
 	mkdirSync(join(migrations, "20250101000000_squashed"), { recursive: true });
 	writeFileSync(join(migrations, "20250101000000_squashed/migration.sql"), "");
-	const file = join(root, "db.sqlite");
-	const db = new Database(file);
-	db.run(
-		"CREATE TABLE _prisma_migrations (migration_name TEXT, finished_at TEXT, rolled_back_at TEXT)",
-	);
-	db.run(
-		"INSERT INTO _prisma_migrations VALUES ('20240101000000_init', '2025-01-01', NULL), ('20240201000000_users', '2025-01-01', NULL)",
-	);
-	db.close();
-	const { envVars, lifecycle } = fixture({
-		root,
-		loopbackUrls: { db: `sqlite://${file}` },
-	});
+	const { envVars, lifecycle } = await migratedFixture(root, [
+		"20240101000000_init",
+		"20240201000000_users",
+	]);
 	envVars.exec = async (command: string) => ({
 		exitCode: command.includes("migrate deploy") ? 1 : 0,
 		stdout: "",
@@ -1065,9 +947,7 @@ it("names a squashed chain when the Prisma deploy fails", async () => {
 	const messages: string[] = [];
 	console.error = (message) => messages.push(String(message));
 	try {
-		await expect(
-			lifecycle.start({ startServers: false, wait: false, verbose: false }),
-		).rejects.toThrow();
+		await expect(lifecycle.start(PREPARE_ONLY)).rejects.toThrow();
 		expect(messages.join("\n")).toContain(
 			"applied 2 migrations this checkout no longer has (20240101000000_init, 20240201000000_users): the chain was squashed or rewritten. Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes.",
 		);
@@ -1097,12 +977,7 @@ it("skips a migration when migrations[].check returns false and runs it when tru
 			},
 		},
 	];
-	await lifecycle.start({
-		startServers: false,
-		wait: false,
-		verbose: false,
-		watchdog: false,
-	});
+	await lifecycle.start({ ...PREPARE_ONLY, watchdog: false });
 	expect(events).toContain("check-skip");
 	expect(events).toContain("check-run");
 	expect(events).not.toContain("migrate-skip");
@@ -1110,22 +985,15 @@ it("skips a migration when migrations[].check returns false and runs it when tru
 });
 
 it("overlaps containers and migrations with service-free apps when seed.beforeApps is false", async () => {
-	const root = tempDir("buncargo-overlap-services-");
 	const upStarted = Promise.withResolvers<void>();
 	const releaseUp = Promise.withResolvers<void>();
 	const customEvents: string[] = [];
-	const runtime = fakeRuntime({
-		containers: async () => [],
-		up: async () => {
-			customEvents.push("up-start");
-			upStarted.resolve();
-			await releaseUp.promise;
-			customEvents.push("up-done");
-		},
+	const { ctx, events, lifecycle } = overlapFixture(async () => {
+		customEvents.push("up-start");
+		upStarted.resolve();
+		await releaseUp.promise;
+		customEvents.push("up-done");
 	});
-	const { ctx, events, lifecycle } = fixture({ root, runtime });
-	ctx.config.prisma = undefined;
-	ctx.config.hooks = undefined;
 	ctx.config.seed = {
 		beforeApps: false,
 		command: "seed-cmd",
@@ -1134,26 +1002,8 @@ it("overlaps containers and migrations with service-free apps when seed.beforeAp
 			return false;
 		},
 	};
-	ctx.apps = resolveApps({
-		emulator: {
-			kind: "worker",
-			readyWhen: /emu up/,
-			devCommand: `bun -e ${JSON.stringify('console.log("emu up"); setInterval(() => {}, 60000);')}`,
-		},
-		api: {
-			kind: "worker",
-			requiredServices: ["db"],
-			readyWhen: /api up/,
-			devCommand: `bun -e ${JSON.stringify('console.log("api up"); setInterval(() => {}, 60000);')}`,
-		},
-	});
 
-	const prepared = await lifecycle.prepare({
-		wait: false,
-		verbose: false,
-		watchdog: false,
-		productionBuild: false,
-	});
+	const prepared = await lifecycle.prepare(OVERLAP);
 	try {
 		// `prepare()` returned while containers are still starting in the background.
 		expect(prepared.servicesReady).toBeDefined();
@@ -1172,33 +1022,8 @@ it("overlaps containers and migrations with service-free apps when seed.beforeAp
 });
 
 it("routes background migration command output through ctx.output.commandLine when verbose", async () => {
-	const root = tempDir("buncargo-bg-output-");
-	const runtime = fakeRuntime({
-		containers: async () => [],
-		up: async () => {},
-	});
-	const { ctx, envVars, lifecycle } = fixture({ root, runtime });
-	ctx.config.prisma = undefined;
-	ctx.config.hooks = undefined;
+	const { ctx, envVars, lifecycle } = overlapFixture();
 	ctx.config.migrations = [{ name: "custom", command: "migrate-custom" }];
-	ctx.config.seed = {
-		beforeApps: false,
-		command: "seed-cmd",
-		check: async () => false,
-	};
-	ctx.apps = resolveApps({
-		emulator: {
-			kind: "worker",
-			readyWhen: /emu up/,
-			devCommand: "true",
-		},
-		api: {
-			kind: "worker",
-			requiredServices: ["db"],
-			readyWhen: /api up/,
-			devCommand: "true",
-		},
-	});
 	const commandLines: string[] = [];
 	const logs: string[] = [];
 	ctx.output = {
@@ -1227,20 +1052,8 @@ it("routes background migration command output through ctx.output.commandLine wh
 });
 
 it("reports a background migration's failure where the run's output goes by then", async () => {
-	const root = tempDir("buncargo-bg-failure-");
-	const runtime = fakeRuntime({
-		containers: async () => [],
-		up: async () => {},
-	});
-	const { ctx, envVars, lifecycle } = fixture({ root, runtime });
-	ctx.config.prisma = undefined;
-	ctx.config.hooks = undefined;
-	ctx.config.seed = undefined;
+	const { ctx, envVars, lifecycle } = overlapFixture();
 	ctx.config.migrations = [{ name: "custom", command: "migrate-custom" }];
-	ctx.apps = resolveApps({
-		emulator: { kind: "worker", devCommand: "true" },
-		api: { kind: "worker", requiredServices: ["db"], devCommand: "true" },
-	});
 	const before: string[] = [];
 	const after: string[] = [];
 	ctx.output = { log: (line) => before.push(line) };
@@ -1250,12 +1063,7 @@ it("reports a background migration's failure where the run's output goes by then
 		return { exitCode: 1, stdout: "", stderr: "relation is missing" };
 	};
 
-	const prepared = await lifecycle.prepare({
-		wait: false,
-		verbose: false,
-		watchdog: false,
-		productionBuild: false,
-	});
+	const prepared = await lifecycle.prepare(OVERLAP);
 	await expect(prepared.servicesReady?.promise).rejects.toThrow(
 		'Migration "custom" failed',
 	);
@@ -1264,71 +1072,32 @@ it("reports a background migration's failure where the run's output goes by then
 });
 
 it("overlaps containers, migrations, and lateServices when config.seed is omitted", async () => {
-	const root = tempDir("buncargo-overlap-seedless-");
 	const upOrder: string[] = [];
-	const runtime = fakeRuntime({
-		containers: async () => [],
-		up: async (request) => {
-			upOrder.push(`up:${request.serviceNames.join(",")}:${!!request.noDeps}`);
-		},
+	const { ctx, lifecycle } = overlapFixture(async (request) => {
+		upOrder.push(`up:${request.serviceNames.join(",")}:${!!request.noDeps}`);
 	});
-	const { ctx, lifecycle } = fixture({ root, runtime });
-	ctx.config.prisma = undefined;
-	ctx.config.hooks = undefined;
-	ctx.config.seed = undefined;
 	ctx.services.sync = resolveService("sync", {
 		port: 8080,
 		afterPreparation: true,
 		healthCheck: false,
 	});
-	ctx.apps = resolveApps({
-		admin: {
-			kind: "worker",
-			devCommand: "true",
-		},
-		api: {
-			kind: "worker",
-			requiredServices: ["db", "sync"],
-			devCommand: "true",
-		},
-	});
+	ctx.apps.api.requiredServices = ["db", "sync"];
 
-	const prepared = await lifecycle.prepare({
-		wait: false,
-		verbose: false,
-		watchdog: false,
-		productionBuild: false,
-	});
+	const prepared = await lifecycle.prepare(OVERLAP);
 	expect(prepared.servicesReady).toBeDefined();
 	await prepared.servicesReady?.promise;
 	expect(upOrder).toEqual(["up:db:false", "up:sync:true"]);
 });
 
 it("overlaps when seed.afterApps is service-free, and stays serial for user beforeServers", async () => {
-	const root = tempDir("buncargo-overlap-after-apps-");
-	const runtime = fakeRuntime({
-		containers: async () => [],
-		up: async () => {},
-	});
-	const { ctx, lifecycle } = fixture({ root, runtime });
-	ctx.config.prisma = undefined;
-	ctx.config.hooks = undefined;
+	const { ctx, lifecycle } = overlapFixture();
 	ctx.config.seed = {
-		afterApps: ["firebase"],
+		afterApps: ["admin"],
 		requiredServices: [],
 		command: "seed-firebase",
 	};
-	ctx.apps = resolveApps({
-		firebase: { kind: "worker", devCommand: "true" },
-		api: { kind: "worker", requiredServices: ["db"], devCommand: "true" },
-	});
 
-	const overlapped = await lifecycle.prepare({
-		wait: false,
-		verbose: false,
-		watchdog: false,
-		productionBuild: false,
-	});
+	const overlapped = await lifecycle.prepare(OVERLAP);
 	expect(overlapped.servicesReady).toBeDefined();
 	expect(overlapped.seed).toMatchObject({
 		kind: "after-apps",
@@ -1338,32 +1107,15 @@ it("overlaps when seed.afterApps is service-free, and stays serial for user befo
 
 	// A user-written beforeServers hook keeps containers serial.
 	ctx.config.hooks = { beforeServers: async () => {} };
-	const serial = await lifecycle.prepare({
-		wait: false,
-		verbose: false,
-		watchdog: false,
-		productionBuild: false,
-	});
+	const serial = await lifecycle.prepare(OVERLAP);
 	expect(serial.servicesReady).toBeUndefined();
 });
 
 it("overlaps migrations with slower unrelated containers as soon as their requiredServices are ready", async () => {
-	const root = tempDir("buncargo-overlap-migration-");
 	const events: string[] = [];
 	const [db, slow] = freePorts(2);
-	let releaseSlow!: () => void;
-	const slowReady = new Promise<void>((resolve) => {
-		releaseSlow = resolve;
-	});
-
-	const runtime = fakeRuntime({
-		containers: async () => [],
-		up: async () => {},
-	});
-	const { ctx, envVars, lifecycle } = fixture({ root, runtime });
-	ctx.config.prisma = undefined;
-	ctx.config.hooks = undefined;
-	ctx.config.seed = undefined;
+	const slowReady = Promise.withResolvers<void>();
+	const { ctx, envVars, lifecycle } = overlapFixture();
 	ctx.ports.db = db;
 	ctx.ports.slow = slow;
 	ctx.services.db = resolveService("db", {
@@ -1376,7 +1128,7 @@ it("overlaps migrations with slower unrelated containers as soon as their requir
 	ctx.services.slow = resolveService("slow", {
 		port: slow,
 		healthCheck: async () => {
-			await slowReady;
+			await slowReady.promise;
 			events.push("slow-ready");
 			return true;
 		},
@@ -1388,19 +1140,11 @@ it("overlaps migrations with slower unrelated containers as soon as their requir
 			command: "run-db-migrate",
 		},
 	];
-	ctx.apps = resolveApps({
-		admin: { kind: "worker", devCommand: "true" },
-		api: {
-			kind: "worker",
-			requiredServices: ["db", "slow"],
-			devCommand: "true",
-		},
-	});
+	ctx.apps.api.requiredServices = ["db", "slow"];
 	envVars.exec = async (cmd) => {
 		events.push(`exec:${cmd}`);
-		// Release the slow service AFTER migration has already started & finished,
-		// proving the migration overlapped while `slow` was still waiting!
-		releaseSlow();
+		// `slow` is still coming up.
+		slowReady.resolve();
 		return { exitCode: 0, stdout: "", stderr: "" };
 	};
 

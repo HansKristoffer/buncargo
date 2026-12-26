@@ -1,22 +1,6 @@
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import type { TaggedError } from "./errors";
-import { isCI } from "./runtime-flags";
 import { chownToInvokingUser, getStateDir, stateFilePath } from "./state-paths";
-
-/**
- * Asking the developer something, and remembering a "no".
- *
- * Every prompt buncargo has follows the same three rules: it needs a TTY on
- * both ends, it must never fire in CI, and a permanent "no" is a marker file in
- * `~/.buncargo` rather than anything in the repo.
- *
- * A fourth rule cannot be written per prompt at all: **at most one first-run
- * prompt per run**. A fresh machine can hit both the named hosts setup and the
- * menu bar offer in the same `buncargo dev`, and two setup questions in front
- * of someone who typed `bun dev` is too many. {@link claimFirstRunPrompt} is
- * the token they compete for; whoever asks first wins and the other waits for
- * the next run.
- */
 
 export function isInteractive(): boolean {
 	return Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -25,11 +9,8 @@ export function isInteractive(): boolean {
 let firstRunPromptClaimed = false;
 
 /**
- * May this run ask a first-run setup question?
- *
- * Not a check, a claim. The first caller gets `true` and every later caller in
- * the same process gets `false`, so the ordering in the dev flow decides which
- * prompt wins rather than a flag each prompt has to remember to pass on.
+ * Claim this run's one first-run setup question: true for the first caller
+ * only, so the order in the dev flow decides which prompt wins.
  */
 export function claimFirstRunPrompt(): boolean {
 	if (firstRunPromptClaimed) return false;
@@ -37,7 +18,7 @@ export function claimFirstRunPrompt(): boolean {
 	return true;
 }
 
-/** Test seam: forget that a prompt was claimed. */
+/** @internal A test forgets that a prompt was claimed. */
 export function resetFirstRunPrompt(): void {
 	firstRunPromptClaimed = false;
 }
@@ -60,19 +41,9 @@ export class PromptInterruptedError extends Error implements TaggedError {
 }
 
 /**
- * Ask a question and map the answer through `choices`.
- *
- * `lines` is the question body, printed verbatim; the trailing `  > ` prompt is
- * added here so every question looks the same. An answer matching no choice
- * falls back to the choice keyed `""` (bare Enter), which is why the safe
- * option is always the one keyed that way.
- *
- * Ctrl-C and Ctrl-D never pick the fallback: for the hosts offer that is the
- * setup, which asks for a password. Both reject with
- * {@link PromptInterruptedError} and raise SIGINT on the process: readline
- * holds the terminal in raw mode, so the keypress never becomes a signal by
- * itself. A command with no SIGINT listener dies of it as it would at any
- * other moment, and `dev`'s listener starts its teardown.
+ * Print `lines` and map the answer through `choices`; one matching none gives
+ * `fallback`. Ctrl-C and Ctrl-D never do: they reject and raise SIGINT here,
+ * because readline's raw mode keeps the keypress from becoming a signal.
  */
 export async function askChoice<T>(
 	lines: string[],
@@ -134,19 +105,8 @@ export function confirm(prompt: {
 	return askConfirm([`  ${prompt.question}`, "", answers]);
 }
 
-export interface DeclineMarker {
-	has(): boolean;
-	persist(): void;
-	clear(): void;
-}
-
-/**
- * A "do not ask me again" file in `~/.buncargo`.
- *
- * The timestamp inside is for a human reading the directory; only the file's
- * existence is ever checked.
- */
-export function declineMarker(filename: string): DeclineMarker {
+/** A "do not ask me again" file in `~/.buncargo`; only its existence is checked. */
+export function declineMarker(filename: string) {
 	return {
 		has(): boolean {
 			return existsSync(stateFilePath(filename));
@@ -165,15 +125,4 @@ export function declineMarker(filename: string): DeclineMarker {
 			}
 		},
 	};
-}
-
-/**
- * The gate every optional first-run offer shares.
- *
- * Kept separate from {@link askChoice} because the answer "we must not ask"
- * has to be distinguishable from "they said no": the caller usually reports
- * something different in each case.
- */
-export function canPromptFirstRun(): boolean {
-	return !isCI() && isInteractive();
 }

@@ -7,7 +7,7 @@ export class LifecycleCoordinator {
 	private startupController?: AbortController;
 	private transitions = 0;
 	private tail: Promise<unknown> = Promise.resolve();
-	private sessions = new Set<{ controller: AbortController; detach(): void }>();
+	private sessions = new Set<AbortController>();
 
 	/**
 	 * Run `work` as the startup. Its session, and the caller's cancellation
@@ -30,20 +30,16 @@ export class LifecycleCoordinator {
 
 		const controller = new AbortController();
 		const cancel = () => controller.abort(abortError(signal));
-		const session = {
-			controller,
-			detach: () => signal?.removeEventListener("abort", cancel),
-		};
 		const release = () => {
-			session.detach();
-			this.sessions.delete(session);
+			signal?.removeEventListener("abort", cancel);
+			this.sessions.delete(controller);
 		};
 
 		controller.signal.addEventListener("abort", release, { once: true });
 		if (signal?.aborted) cancel();
 		else signal?.addEventListener("abort", cancel, { once: true });
 
-		this.sessions.add(session);
+		this.sessions.add(controller);
 		this.startupController = controller;
 
 		const operation = Promise.resolve()
@@ -88,11 +84,10 @@ export class LifecycleCoordinator {
 	}
 
 	private releaseSessions(): void {
-		for (const session of this.sessions) {
-			session.detach();
-			session.controller.abort(new CancelledError("Environment stopped"));
+		// Each abort releases its own session.
+		for (const controller of this.sessions) {
+			controller.abort(new CancelledError("Environment stopped"));
 		}
-		this.sessions.clear();
 	}
 
 	stop(work: () => Promise<void>, signal?: AbortSignal): Promise<void> {

@@ -14,10 +14,9 @@ import {
 import { agentAwareProcessEnv } from "../core/child-env";
 import { toPortMap } from "../core/ports";
 import { shellExitCode } from "../core/process/exec";
-import { plural } from "../core/style";
-import { getComposeServiceName } from "../planning";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	ComposeDocument,
 	DevEnvironment,
 	EnvValues,
@@ -28,7 +27,6 @@ import type {
 	PrismaRunner,
 	PrismaRunOptions,
 	ResolvedService,
-	ServiceConfig,
 } from "../types";
 import { resolvePrismaConfig } from "./config";
 import {
@@ -44,8 +42,9 @@ import {
 import {
 	missingAppliedMigrations,
 	readMigrationRows,
+	squashedChainLines,
 } from "./migrations-applied";
-import { checkMigrations, planMigration, type RunPrisma } from "./prisma8";
+import { checkMigrations, planMigration } from "./prisma8";
 import { generatePrismaClient } from "./schema-hash";
 import { installedPrismaMajor } from "./version";
 
@@ -117,8 +116,8 @@ Examples:
 
 /** The `dev.prisma` runner `createDevEnvironment` attaches. */
 export function createPrismaRunner<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues = EnvValues,
 >(
 	env: DevEnvironment<TServices, TApps, TEnv>,
@@ -152,10 +151,6 @@ export function createPrismaRunner<
 
 	// Read when asked, not once: an install may replace it under a long run.
 	const prismaMajor = () => installedPrismaMajor(prismaDir) ?? 7;
-	/** Prisma 8 puts them beside `prisma.config.ts`. */
-	const migrationsDir = () =>
-		config.migrations ??
-		(prismaMajor() >= 8 ? "migrations" : resolved.migrations);
 	/** The foreign URLs already warned about: one command may run Prisma often. */
 	const warned = new Set<string>();
 
@@ -259,11 +254,13 @@ export function createPrismaRunner<
 		const shown = args.map((arg) =>
 			postgresUrl(arg) ? describeDatabaseUrl(arg) : arg,
 		);
-		console.error(`🔄 Running: prisma ${shown.join(" ")}\n`);
+		console.error(
+			`🔄 prisma ${shown.join(" ")} on ${describeDatabaseUrl(target)}`,
+		);
 
 		return new Promise((resolve) => {
 			const proc = spawn("bunx", ["--no-install", "prisma", ...args], {
-				cwd: join(env.root, cwd),
+				cwd: prismaDir,
 				env: vars,
 				stdio: [
 					"inherit",
@@ -308,18 +305,13 @@ export function createPrismaRunner<
 
 		const missing = await missingAppliedMigrations(
 			url,
-			join(env.root, cwd, resolved.migrations),
+			join(prismaDir, resolved.migrations),
 			readMigrationRows,
 		);
 		if (!missing?.length) return false;
 
-		const count = plural(missing.length, "migration");
-		console.error(
-			`❌ ${describeDatabaseUrl(url)} applied ${count} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
-		);
-		console.error(
-			"   Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",
-		);
+		const lines = squashedChainLines(describeDatabaseUrl(url), missing);
+		console.error(`❌ ${lines.join("\n   ")}`);
 		return true;
 	}
 
@@ -351,13 +343,6 @@ Examples:
 
 		await allocate(service);
 		const target = options.env?.[urlEnvVar] ?? getDatabaseUrl();
-
-		console.error(`
-🔧 Prisma CLI
-   Project: ${env.projectName}
-   Database: ${describeDatabaseUrl(target)}
-   ${env.portOffset > 0 ? `(port offset +${env.portOffset})` : ""}
-`);
 
 		await ensureDatabase();
 		if (await squashedChain(args, target)) return PRISMA_SQUASHED_CHAIN_EXIT;
@@ -396,7 +381,7 @@ Examples:
 	): Promise<boolean> {
 		return containerRuntimeForEnv(env).exec({
 			projectName: env.projectName,
-			serviceName: getComposeServiceName(env.services, service),
+			serviceName: env.services[service].serviceName,
 			root: env.root,
 			timeoutMs: 30_000,
 			command: ["sh", "-c", script, "sh", ...params],
@@ -480,8 +465,6 @@ Examples:
 		return code;
 	}
 
-	const runPrisma: RunPrisma = (args, options) => spawnPrisma(args, options);
-
 	/** Prisma 8 has no shadow database: the migrations run on an empty one, dropped after. */
 	async function migrateCheckOnPrisma8(
 		options: PrismaMigrateCheckOptions,
@@ -502,7 +485,7 @@ Examples:
 		await dropServiceDatabase(scratch);
 		const url = await createServiceDatabase(scratch, "migrate-check");
 		try {
-			return reportMigrateCheck(await checkMigrations(runPrisma, url));
+			return reportMigrateCheck(await checkMigrations(spawnPrisma, url));
 		} finally {
 			await dropServiceDatabase(scratch);
 		}
@@ -531,11 +514,16 @@ Examples:
 			// Prisma plans from contract.json, which the schema may be ahead of.
 			const emitted = await emitContract();
 			if (emitted !== 0) return { status: "failed", exitCode: emitted };
-			return planMigration(runPrisma, prismaDir, name, options.empty ?? false);
+			return planMigration(
+				spawnPrisma,
+				prismaDir,
+				name,
+				options.empty ?? false,
+			);
 		}
 
 		await ensureDatabase();
-		const dir = join(env.root, cwd, resolved.migrations);
+		const dir = join(prismaDir, resolved.migrations);
 		const existing = await listMigrationFolders(dir);
 
 		// Its own database, so a concurrent migrate-check's shadow is untouched.
@@ -617,14 +605,18 @@ Examples:
 			return prismaMajor();
 		},
 		run,
-		runOffline: runPrisma,
+		runOffline: spawnPrisma,
 		getDatabaseUrl,
 		ensureDatabase,
 		migrateCheck,
 		newMigration,
 		cwd,
+		/** Prisma 8 puts them beside `prisma.config.ts`. */
 		get migrations() {
-			return migrationsDir();
+			return (
+				config.migrations ??
+				(prismaMajor() >= 8 ? "migrations" : resolved.migrations)
+			);
 		},
 		schema: resolved.schema,
 		service,

@@ -24,12 +24,8 @@ enum Actions {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.tinyapp.TablePlus") != nil
     }()
 
-    /// Which URL to actually open for an app or service.
-    ///
-    /// The named `https://` host only works when the hosts daemon is serving
-    /// it. Falling back to loopback here is the same guard the CLI applies
-    /// before it prints a named URL: a route is a file until the daemon picks
-    /// it up, and opening it earlier lands on a 404 from our own proxy.
+    /// Which URL to open for a service. The named `https://` host lands on our
+    /// own proxy's 404 until the hosts daemon serves it.
     static func preferredURL(named: String?, loopback: String?, hostsActive: Bool) -> String {
         (hostsActive ? named : loopback) ?? ""
     }
@@ -41,29 +37,23 @@ enum Actions {
 /// it runs the exact buncargo that started the run, recorded in the registry
 /// entry, so a worktree on a different version acts with its own build.
 enum BuncargoCommand {
-    struct Result {
-        let status: Int32
-        let stderr: String
-    }
-
+    /// Nil on success; otherwise the tail of what the command printed to stderr.
+    ///
     /// `scoped` appends `--root`/`--run`, which name the run for commands that
     /// act on one (`stop`, `expo sim`). A command that only needs the checkout gets
     /// it from the working directory instead.
-    static func run(_ run: Run, _ command: [String], scoped: Bool = true) async -> Swift.Result<Result, Error> {
-        guard let cli = run.cli else {
-            return .failure(CommandError("This run did not record how to invoke buncargo."))
-        }
-
+    static func run(
+        _ run: Run, _ command: [String], scoped: Bool, succeeding: Set<Int32>
+    ) async -> String? {
         var arguments: [String] = []
-        if let script = cli.script { arguments.append(script) }
+        if let script = run.cli.script { arguments.append(script) }
         arguments.append(contentsOf: command)
         if scoped {
-            arguments.append(contentsOf: ["--root", run.root])
-            if let sessionId = run.sessionId { arguments.append(contentsOf: ["--run", sessionId]) }
+            arguments.append(contentsOf: ["--root", run.root, "--run", run.sessionId])
         }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: cli.program)
+        process.executableURL = URL(fileURLWithPath: run.cli.program)
         process.arguments = arguments
         process.currentDirectoryURL = URL(fileURLWithPath: run.root)
         // Non-interactive: the app has already asked whatever needed asking, and
@@ -78,73 +68,17 @@ enum BuncargoCommand {
         do {
             try process.run()
         } catch {
-            return .failure(error)
+            return error.localizedDescription
         }
 
         let stderr = errorPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let message = String(data: stderr, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return .success(Result(status: process.terminationStatus, stderr: message))
-    }
+        if succeeding.contains(process.terminationStatus) { return nil }
 
-    struct CommandError: LocalizedError {
-        let message: String
-        init(_ message: String) { self.message = message }
-        var errorDescription: String? { message }
-    }
-}
-
-/// `buncargo stop` for the run that owns a target.
-enum StopCommand {
-    enum Outcome {
-        case stopped
-        case notFound
-        case refused(String)
-        case failed(String)
-    }
-
-    static func run(_ run: Run, target: String?, force: Bool) async -> Outcome {
-        var command = ["stop", target ?? "--all"]
-        if force { command.append("--force") }
-        switch await BuncargoCommand.run(run, command) {
-        case .failure(let error):
-            return .failed(error.localizedDescription)
-        case .success(let result):
-            switch result.status {
-            case 0: return .stopped
-            case 2: return .notFound
-            case 3: return .refused(result.stderr.isEmpty ? "Refused" : result.stderr)
-            default: return .failed(result.stderr.isEmpty ? "buncargo stop failed" : result.stderr)
-            }
-        }
-    }
-}
-
-/// `buncargo expo sim <app>`: boot the checkout's own simulator and open the app in it.
-enum SimulatorCommand {
-    static func run(_ run: Run, app: String) async -> String? {
-        switch await BuncargoCommand.run(run, ["expo", "sim", app]) {
-        case .failure(let error):
-            return error.localizedDescription
-        case .success(let result):
-            if result.status == 0 { return nil }
-            return result.stderr.isEmpty ? "buncargo expo sim failed" : result.stderr
-        }
-    }
-}
-
-/// `buncargo run <task>` in the run's checkout.
-enum TaskCommand {
-    /// Nil on success; otherwise the tail of what the task printed to stderr.
-    static func run(_ run: Run, task: String) async -> String? {
-        switch await BuncargoCommand.run(run, ["run", task], scoped: false) {
-        case .failure(let error):
-            return error.localizedDescription
-        case .success(let result):
-            if result.status == 0 { return nil }
-            let tail = result.stderr.split(separator: "\n").suffix(15).joined(separator: "\n")
-            return tail.isEmpty ? "buncargo run \(task) exited with code \(result.status)" : tail
-        }
+        let tail = String(decoding: stderr, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n").suffix(15).joined(separator: "\n")
+        return tail.isEmpty
+            ? "buncargo \(command.joined(separator: " ")) exited with code \(process.terminationStatus)" : tail
     }
 }

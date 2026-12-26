@@ -1,21 +1,14 @@
 import { expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../core/secrets/fetch";
+import { useFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import { loadAppSecrets } from "../core/secrets/index";
-import {
-	fakeBinary,
-	until,
-	useEnv,
-	useTempHome,
-} from "../core/test-env.testing";
+import { fakeBinary, until, useTempHome } from "../core/test-env.testing";
 import { preflightStartSecrets } from "./prefetch-secrets";
 
 // The CLI lock and the session cache live under HOME: each test its own.
 const home = useTempHome();
-// Each test points it at its own fake Infisical.
-useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+const fakeInfisical = useFakeInfisical();
 /** No app has a `required` key: only the fetches are under test. */
 const nothingRequired = {
 	requiredApps: {},
@@ -24,67 +17,48 @@ const nothingRequired = {
 };
 
 it("prefetches distinct app, seed and migration scopes that consumers share", async () => {
-	const fake = startFakeInfisical({ holdRequests: true });
-	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-	clearScopeSecretsCache();
+	const fake = fakeInfisical({ holdRequests: true });
 	for (const project of ["app", "seed", "migration"])
 		fake.projects[project] = { secrets: { KEY: project } };
-	const apps = {
-		web: {
-			port: 3000,
-			devCommand: "true",
-			secrets: { projectId: "app", siteUrl: fake.siteUrl },
-		},
-		duplicate: {
-			port: 3001,
-			devCommand: "true",
-			secrets: { projectId: "app", siteUrl: fake.siteUrl },
-		},
-	};
+	const app = { secrets: { projectId: "app", siteUrl: fake.siteUrl } };
+	const apps = { web: app, duplicate: app };
 	const listRequests = () =>
 		fake.requests.filter((request) => request === "GET /api/v4/secrets");
-	try {
-		const pending = preflightStartSecrets({
-			...nothingRequired,
-			apps,
-			defaults: { siteUrl: fake.siteUrl },
-			seed: { projectId: "seed" },
-			includeSeed: true,
-			migrations: [
-				{
-					name: "migration",
-					command: "true",
-					secrets: { projectId: "migration" },
-				},
-			],
-		});
-		const consumer = loadAppSecrets(apps, undefined);
-		await until(() => listRequests().length >= 3, {
-			what: "three held scope fetches",
-			timeoutMs: 3000,
-		});
-		fake.release();
-		await pending;
-		expect(await consumer).toEqual({
-			web: { KEY: "app" },
-			duplicate: { KEY: "app" },
-		});
-		expect(await loadAppSecrets(apps, undefined)).toEqual({
-			web: { KEY: "app" },
-			duplicate: { KEY: "app" },
-		});
-		expect(listRequests()).toHaveLength(3);
-		expect(fake.cliCalls()).toHaveLength(1);
-	} finally {
-		clearScopeSecretsCache();
-		fake.stop();
-	}
+	const pending = preflightStartSecrets({
+		...nothingRequired,
+		apps,
+		defaults: { siteUrl: fake.siteUrl },
+		seed: { projectId: "seed" },
+		includeSeed: true,
+		migrations: [
+			{
+				name: "migration",
+				command: "true",
+				secrets: { projectId: "migration" },
+			},
+		],
+	});
+	const consumer = loadAppSecrets(apps, undefined);
+	await until(() => listRequests().length >= 3, {
+		what: "three held scope fetches",
+		timeoutMs: 3000,
+	});
+	fake.release();
+	await pending;
+	expect(await consumer).toEqual({
+		web: { KEY: "app" },
+		duplicate: { KEY: "app" },
+	});
+	expect(await loadAppSecrets(apps, undefined)).toEqual({
+		web: { KEY: "app" },
+		duplicate: { KEY: "app" },
+	});
+	expect(listRequests()).toHaveLength(3);
+	expect(fake.cliCalls()).toHaveLength(1);
 });
 
 it("aborts the CLI fetch and releases its machine lock", async () => {
-	const fake = startFakeInfisical();
-	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-	clearScopeSecretsCache();
+	const fake = fakeInfisical();
 	const marker = join(fake.home, "started");
 	// Hangs once it has recorded its pid, well inside the CLI's own timeout.
 	fakeBinary(
@@ -113,25 +87,17 @@ it("aborts the CLI fetch and releases its machine lock", async () => {
 		expect(() => process.kill(pid, 0)).toThrow();
 	} finally {
 		controller.abort();
-		clearScopeSecretsCache();
-		fake.stop();
 	}
 });
 
 it("reports a failed prefetched scope only once when consumers retry", async () => {
 	// Signed in, but the project does not exist: a warning, not a stop.
-	const fake = startFakeInfisical();
+	const fake = fakeInfisical();
 	const warn = console.warn;
 	const warnings: string[] = [];
-	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
 	console.warn = (message) => warnings.push(String(message));
-	clearScopeSecretsCache();
 	const apps = {
-		web: {
-			port: 3000,
-			devCommand: "true",
-			secrets: { projectId: "p1", siteUrl: fake.siteUrl },
-		},
+		web: { secrets: { projectId: "p1", siteUrl: fake.siteUrl } },
 	};
 	try {
 		await preflightStartSecrets({
@@ -146,39 +112,29 @@ it("reports a failed prefetched scope only once when consumers retry", async () 
 		expect(warnings).toHaveLength(1);
 	} finally {
 		console.warn = warn;
-		clearScopeSecretsCache();
-		fake.stop();
 	}
 });
 
 it("does not prefetch disabled apps, commands or environments", async () => {
-	const fake = startFakeInfisical();
-	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-	clearScopeSecretsCache();
+	const fake = fakeInfisical();
 	const scope = { projectId: "must-not-fetch", siteUrl: fake.siteUrl };
-	const disabled = { port: 3000, devCommand: "true", secrets: false as const };
 
-	try {
-		await preflightStartSecrets({
-			...nothingRequired,
-			apps: { disabled },
-			defaults: scope,
-			includeSeed: true,
-			seed: false,
-			migrations: [{ name: "offline", command: "true", secrets: false }],
-		});
-		await preflightStartSecrets({
-			...nothingRequired,
-			apps: { api: { ...disabled, secrets: scope } },
-			defaults: false,
-			includeSeed: true,
-			seed: scope,
-			migrations: [{ name: "offline", command: "true", secrets: scope }],
-		});
-		expect(fake.requests).toEqual([]);
-		expect(fake.cliCalls()).toEqual([]);
-	} finally {
-		clearScopeSecretsCache();
-		fake.stop();
-	}
+	await preflightStartSecrets({
+		...nothingRequired,
+		apps: { disabled: { secrets: false } },
+		defaults: scope,
+		includeSeed: true,
+		seed: false,
+		migrations: [{ name: "offline", command: "true", secrets: false }],
+	});
+	await preflightStartSecrets({
+		...nothingRequired,
+		apps: { api: { secrets: scope } },
+		defaults: false,
+		includeSeed: true,
+		seed: scope,
+		migrations: [{ name: "offline", command: "true", secrets: scope }],
+	});
+	expect(fake.requests).toEqual([]);
+	expect(fake.cliCalls()).toEqual([]);
 });

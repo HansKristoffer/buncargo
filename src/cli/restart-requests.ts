@@ -4,10 +4,10 @@ import {
 	mkdirSync,
 	readFileSync,
 	renameSync,
-	rmdirSync,
 	rmSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { isString } from "hanzio";
 import { FileLockTimeoutError, withFileLockSync } from "../core/file-lock";
 import type { StartReply } from "../core/process/run-output";
 import {
@@ -24,13 +24,10 @@ import { getProjectStateDir } from "../core/state-paths";
  * Asking a running `dev` to act on one of its apps from outside it:
  * `buncargo restart <app>` and `buncargo send <app> <keys>`.
  *
- * A request is a JSON line in `.buncargo/<kind>/<session>` that the run
- * watches for via `fs.watch` (with a low-frequency fallback poll), with an id;
- * the run answers it in `<session>.replies/<id>`. A restart the run cannot act
- * on yet (it is still starting) is marked `<id>.queued` first, so the command
- * keeps waiting for the answer instead of giving up on a run that took it.
- * Not a signal: SIGUSR2 to a run from an older buncargo, which has no
- * handler, would kill it.
+ * A request is a JSON line in `.buncargo/<kind>/<session>`, answered in
+ * `<session>.replies/<id>`, with `<id>.queued` first when the run cannot act
+ * yet. Not a signal: SIGUSR2 kills a run of an older buncargo, which has no
+ * handler for it.
  */
 
 /** Fallback cadence in case the platform watcher drops an event or cannot attach. */
@@ -60,12 +57,6 @@ function watchPaths(
 	paths: readonly string[],
 	signal?: AbortSignal,
 ): RegistryWaker {
-	// Watching makes the directory: one this wait made (a replies directory
-	// the run has not written to yet) goes again with the wait, if still
-	// empty, so a run that never answers leaves none behind.
-	const made = [...new Set(paths.map((path) => dirname(path)))].filter(
-		(dir) => !existsSync(dir),
-	);
 	const waker = watchRegistryFiles(
 		paths.map((path) => ({ dir: dirname(path), name: basename(path) })),
 		{ fallbackMs: CLIENT_FALLBACK_MS },
@@ -77,13 +68,6 @@ function watchPaths(
 		close() {
 			signal?.removeEventListener("abort", onAbort);
 			waker.close();
-			for (const dir of made) {
-				try {
-					rmdirSync(dir);
-				} catch {
-					// Not empty (an answer landed meanwhile) or gone already.
-				}
-			}
 		},
 	};
 }
@@ -238,12 +222,9 @@ export type RestartReply =
 	| { status: "not-ours"; reason: string };
 
 /**
- * Restart each requested app as it is asked for, until the returned stop,
- * and answer each request with what came of it. Two requests for one app in
- * a batch share one restart. Requests wait until `ready()`: the run can
- * restart nothing before its apps have spawned. `restart` calls `queued`
- * when it waits for the run's startup before it can act, which marks each
- * request queued for the command waiting on it.
+ * Restart each requested app as it is asked for, until the returned stop, and
+ * answer each request. Two requests for one app in a batch share one restart.
+ * `restart` calls `queued` when it has to wait for the run's startup.
  */
 export function watchRestartRequests(
 	root: string,
@@ -258,9 +239,7 @@ export function watchRestartRequests(
 		(lines) => {
 			const requests = lines.flatMap((line) => {
 				const request = parseRequest(line);
-				return request?.id === undefined
-					? []
-					: [{ id: request.id, app: request.app }];
+				return request ? [request] : [];
 			});
 
 			for (const [app, asked] of Map.groupBy(requests, (entry) => entry.app)) {
@@ -283,12 +262,12 @@ export function watchRestartRequests(
 /** A request line; `undefined` for a torn one, whose request is lost, not the run. */
 function parseRequest(
 	line: string,
-): { id: string | undefined; app: string; text: unknown } | undefined {
+): { id: string; app: string; text: unknown } | undefined {
 	try {
 		const { id, app, text } = JSON.parse(line) as Record<string, unknown>;
-		if (typeof app !== "string") return undefined;
+		if (!isString(id) || !isString(app)) return undefined;
 
-		return { id: typeof id === "string" ? id : undefined, app, text };
+		return { id, app, text };
 	} catch {
 		return undefined;
 	}
@@ -454,8 +433,6 @@ export function watchSendRequests(
 
 				try {
 					const refusal = send(request.app, request.text);
-					if (request.id === undefined) continue;
-
 					const reply: SendReply =
 						refusal === undefined
 							? { delivered: true }

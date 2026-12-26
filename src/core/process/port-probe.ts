@@ -6,7 +6,8 @@ const BIND_PROBE_HOSTS = ["127.0.0.1", "::1", "0.0.0.0", "::"] as const;
 export type BindProbeResult = "free" | "in-use" | "unprobeable";
 
 /**
- * Probe `port` on loopback and wildcard addresses: `"in-use"` on
+ * Probe `port` on loopback and wildcard addresses, which do not block each
+ * other (`0.0.0.0` held still lets `127.0.0.1` bind): `"in-use"` on
  * `EADDRINUSE`, `"unprobeable"` when binding is denied (`EACCES`/`EPERM`, e.g.
  * privileged ports `< 1024` as a non-root user) or no address bound, `"free"`
  * otherwise.
@@ -26,14 +27,7 @@ export function probePortBind(port: number): BindProbeResult {
 	return bound ? "free" : "unprobeable";
 }
 
-/**
- * Whether this process could listen on `port` right now.
- *
- * Every address is tried because they do not block each other: a listener on
- * `0.0.0.0` still lets `127.0.0.1` bind, and the reverse. Only `EADDRINUSE`
- * counts as busy; an address the machine lacks (IPv6 turned off) or a
- * privileged port this user cannot bind (`EACCES`) says nothing.
- */
+/** Whether `port` is not known to be taken: `"unprobeable"` says nothing. */
 export function canBindPort(port: number): boolean {
 	return probePortBind(port) !== "in-use";
 }

@@ -1,13 +1,7 @@
 /**
- * Probe whether something is accepting TCP connections on `port`.
- *
- * Kept in a zero-dependency leaf so the root hosts daemon and connect daemon
- * do not pull `core/network.ts` (`style.ts` / `colors.ts`) into their
- * standalone bundles.
- *
- * This answers "is it reachable", not "who owns it". For ownership decisions
- * (reuse/kill/fail) use `getPortOwner` from `core/process`, which inspects
- * listening PIDs and Docker labels instead.
+ * Whether something accepts TCP connections on `port`, not who owns it: that
+ * is `getPortOwner` in `core/process`. Keep this file free of imports, since
+ * the hosts and connect daemons bundle it.
  */
 export function isTcpPortOpen(
 	port: number,

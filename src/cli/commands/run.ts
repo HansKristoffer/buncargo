@@ -1,11 +1,13 @@
-import { ensureSecretsSession } from "../../core/secrets/index";
+import {
+	commandSecretScopes,
+	ensureSecretsSession,
+} from "../../core/secrets/index";
 import { WATCHDOG_IDLE_TIMEOUT_MS } from "../../core/watchdog-constants";
 import { internalsOf } from "../../environment/internals";
 import type { AnyDevEnvironment, TaskConfig } from "../../types";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
 import * as log from "../log";
-import { commandSecretScopes } from "../secrets-scopes";
 import { runForwardingSignals, withAppendedArgs } from "../signal-forward";
 import { loadCommandEnv } from "./load-env";
 

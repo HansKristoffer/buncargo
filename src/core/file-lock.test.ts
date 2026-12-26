@@ -137,7 +137,7 @@ describe("withFileLock", () => {
 		expect(await withFileLock(target, async () => "released")).toBe("released");
 	});
 
-	it("never steals a lock from another process that is still alive", async () => {
+	it("takes another process's lock only once it is dead, keeping the lock inode", async () => {
 		const target = tempTarget();
 		const marker = `${target}.entered`;
 		const child = holder(
@@ -157,25 +157,10 @@ describe("withFileLock", () => {
 		).rejects.toBeInstanceOf(FileLockTimeoutError);
 		expect(entered).toBe(false);
 		expect(child.exitCode).toBeNull();
-		child.kill("SIGKILL");
-		await child.exited;
-		expect(await withFileLock(target, async () => "released")).toBe("released");
-	});
-
-	it("the kernel releases a killed owner without deleting the lock inode", async () => {
-		const target = tempTarget();
-		const marker = `${target}.entered`;
-		const child = holder(
-			target,
-			`await Bun.write(${JSON.stringify(marker)}, "ready"); await Bun.sleep(60000);`,
-		);
-		await waitForFile(marker);
 		const inode = statSync(`${target}.lock.v2`).ino;
 		child.kill("SIGKILL");
 		await child.exited;
-		expect(await withFileLock(target, async () => "recovered")).toBe(
-			"recovered",
-		);
+		expect(await withFileLock(target, async () => "released")).toBe("released");
 		expect(statSync(`${target}.lock.v2`).ino).toBe(inode);
 	});
 

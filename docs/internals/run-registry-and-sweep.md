@@ -25,11 +25,9 @@ config: `run`, `exec` and `env` (the active run's profile and ports), sibling lo
   `kill(pid, 0)` alone, because a start publishes a dozen times and must not fork `ps` each time. A
   reused pid keeps its entry until the sweep, which compares identities; the prune never drops an
   entry that might be live.
-- Waiters (`dev --detach`, `start --wait`, `restart --wait`, `wait`) watch the state directory
-  through `core/run-registry-watch.ts`. A fallback tick every `REGISTRY_FALLBACK_MS` takes
-  precedence over queued writes. Its read covers those writes and asks liveness again, so even
-  a busy registry exposes a run killed without writing. Between ticks only an identity or
-  lifecycle change calls for a new liveness check.
+- Waiters (`dev --detach`, `start --wait`, `restart --wait`, `wait`) use
+  `core/run-registry-watch.ts`. Its fallback tick runs even while the registry is busy, because only a
+  fresh liveness check exposes a run killed without writing.
 - An app row's `milestones` belong to its current pid (a new pid starts the list over). `exit`
   records an exit nothing asked for; a new pid drops it, a `stopped` row never takes it, and
   `stop <app>` clears it, since its own signal reaches the run as an unasked exit. `extraPorts` and
@@ -85,7 +83,7 @@ because reading a live run as dead lets the sweep tear its containers down. To
 ## Writers
 
 The claim (`publishRun`, in `run-claim.ts`) and the describe (`describeRun`, `core/run-publish.ts`)
-both build entries with `buildRunEntry`, so identity, worktree and the recorded CLI cannot drift
+both build entries with `buildRunEntryAsync`, so identity, worktree and the recorded CLI cannot drift
 between `dev` and a library `start()`. They are two kinds of write onto the same session
 (`claimedOver` and `describedOver` in `core/run-registry.ts`):
 
@@ -162,8 +160,9 @@ the target, because BuncargoBar calls it from any checkout.
 - `sweepOrphanedContainers` lists every runtime without probing (a failed `containers()` is the
   probe), reads the registry and liveness once, decides each stack under its project lock
   (`project-lock.ts`; busy is skipped, not failed), then retires entries whose containers are gone,
-  only when the runtime that held them answered: an empty listing from a down daemon means "cannot
-  tell".
+  the ones it just removed included, only when the runtime that held them answered: an empty listing
+  from a down daemon means "cannot tell". So its `down` sets `runtimeRequired`: a daemon that went
+  away after the listing fails the teardown instead of reading as nothing to stop.
 - It throws before touching anything when the registry cannot be read: with no registry every stack
   looks unowned. It returns what it listed, what is left and what it retired, so `ls` and `doctor`
   never list or read again.
@@ -177,7 +176,7 @@ the target, because BuncargoBar calls it from any checkout.
   only when the compose file still exists and never requires the checkout as `cwd`: a deleted
   worktree's stack must still come down. Only `removeVolumes` needs the model.
 - `buncargo gc` (`container-runtime/gc.ts`) composes `decideSweep`, the volume decision
-  (`volumeStateOf` and `decideVolume` in `container-runtime/prune.ts`) and `staleDeletedClaims`,
+  (`volumeStateOf` in `prune.ts`, `decideVolume` in `volume-decision.ts`) and `staleDeletedClaims`,
   then the temp folders below; it adds no rule of its own.
 
 Running the sweep outside unit-test stubs needs both `HOME` and the container runtime isolated; see
@@ -274,7 +273,7 @@ container or volume.
   `~/.buncargo/proxy-activity.json` at most once a minute (`hosts/proxy-activity.ts`), rewriting it
   every five minutes as a heartbeat; a missing or stale file means no daemon counts requests.
 - Commands: `bin.ts` touches `<root>/.buncargo/last-command` (`run-activity.ts`, root by
-  `findCheckoutRoot`) with one `utimes`, no fork or lock, since every command pays it.
+  `resolveConfigLocation`) with one `utimes`, no fork or lock, since every command pays it.
   `childProcessEnv` drops `BUNCARGO_DETACHED`, so a `buncargo dev` an app starts is not detached.
 - Each stop is recorded as `run-stopped` because the entry is gone soon after; `recentRunStops` is
   what `stop` and `ls` print.
@@ -285,7 +284,8 @@ An integration may keep a per-checkout folder outside the checkout (Firebase's `
 `gc` loads no config, so the folder says whose it is: an owner marker `.buncargo-owner.json`
 (`{ owner, roots, pidFiles? }`, `markCheckoutTempDir`, written only when missing or not listing the
 root). There is no central registry and no lock: removing the folder is forgetting it. A folder made
-outside `beforeServers` has no marker and stays (accepted: a few small files).
+without a start (`buncargo env` writes Firebase's shims) has no marker and stays (accepted: a few
+small files).
 
 `gc` (`finishGc`, on every path, so a machine with no runtime still sheds them) scans one level of
 the temp parents (`findCheckoutTempDirs`; `BUNCARGO_TEMP_PARENTS` replaces the list, which the test
@@ -293,8 +293,8 @@ preload points at an empty folder).
 
 - Anyone can write into `/tmp`: only a directory this user owns, holding a marker that is a small
   regular file of this user's, is read.
-- `decideTempDir` removes a folder only when every root is confirmed deleted, no live run of those
-  roots is on record, and `tempDirInUse` finds no live pid file and no accepting top-level socket
+- `cleanCheckoutTempDirs` removes a folder only when every root is confirmed deleted, no live run of
+  those roots is on record, and `tempDirInUse` finds no live pid file and no accepting top-level socket
   (firebase-tools writes no pid in its hub locator, so the worker sockets are the signal). An
   unreadable `runs.json` keeps every folder and fails `gc`.
 - Removal is `rm -r` (unlinks links rather than following them; the `project` link points at the
@@ -347,7 +347,7 @@ database. A suffixed claim (`ci`, E2E) of an existing checkout keeps its volume 
 ## BuncargoBar
 
 `menubar/` is the macOS menu bar app (SwiftPM, no Xcode project), released on its own `bar-v*` tags,
-not in the npm package. See [its README](../../menubar/README.md) for building and layout.
+not in the npm package. See [its README](../../menubar/README.md) for building.
 
 - It is a **reader** of `runs.json`. Its only mutations are CLI calls through the program the entry
   records (`cli`), so a worktree on another version acts with its own build: `stop … --force`
@@ -364,7 +364,7 @@ not in the npm package. See [its README](../../menubar/README.md) for building a
   unless the run is `lost`. A pid alone would show a crashed run whose Stop takes down held
   containers.
 - `menubar/fixtures/runs.v2.json` and `runs.v2.lossy.json` are the contract, read by
-  `src/core/run-registry.fixture.test.ts`, `RunRegistryTests` and `menubar/scripts/smoke-test.sh`.
+  `src/core/run-registry.fixture-keys.test.ts`, `RunRegistryTests` and `menubar/scripts/smoke-test.sh`.
 - `RunRegistry.stateDirectory` reads `HOME` first; otherwise the smoke test reads the developer's
   real registry.
 - `src/core/menubar.ts` is the only updater (download with checksum, install, update, uninstall);

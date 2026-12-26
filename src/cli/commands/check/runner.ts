@@ -55,11 +55,9 @@ export function stepRerun(step: Step): string {
 }
 
 /**
- * The last lines `check` prints: each failed step with its exit code and the
- * command to rerun it, the steps a failure kept from running, the tests it
- * left out, and then the verdict alone on the last line, exactly `PASS` or
- * `FAIL: <step names>`, so `buncargo check | tail -1` is the whole answer.
- * The names are the ones `--only` takes. Strict deferred tests fail it.
+ * The last lines `check` prints, ending with the verdict alone on its line, so
+ * `buncargo check | tail -1` is the whole answer. Its names are the ones
+ * `--only` takes, and strict deferred tests fail it.
  */
 export function formatVerdict(
 	failures: readonly StepFailure[],
@@ -188,18 +186,10 @@ interface StepPass {
 }
 
 /**
- * Runs steps one at a time: one line per step, the output of a failing one,
- * and the failures for the verdict. A step passes on exit code 0 and nothing
- * else: a command that cannot even start (`E2BIG`, not installed) fails, and
- * so does one killed by a signal.
- *
- * With `reuse`, a command that passed on this exact tree is not run again:
- * its line names the run it passed in. A step with `reuse: false` always
- * runs; the typecheck is one, and its line repeats what it reused itself.
- *
- * In GitHub Actions each step is a collapsed `::group::`, a failure prints
- * its whole output and an `::error` annotation; elsewhere it prints the last
- * lines, or for `bun test` the failed tests and the totals.
+ * Runs steps one at a time. Only exit code 0 passes: a command that cannot
+ * start (`E2BIG`, not installed) or is killed fails. In GitHub Actions each
+ * step is a `::group::`, and a failure prints its whole output and an
+ * `::error` annotation instead of the last lines.
  */
 export function stepRunner(
 	root: string,
@@ -259,8 +249,8 @@ export function stepRunner(
 		return startTimer();
 	};
 
-	/** Runs the step, with its `fix` and one more try when it fails. */
-	const execute = async (step: CommandStep): Promise<number> => {
+	/** Whether the step passes, with its `fix` and one more try when it fails. */
+	const execute = async (step: CommandStep): Promise<boolean> => {
 		const elapsed = begin(step);
 		const cwd = step.cwd ? join(root, step.cwd) : root;
 		let result = await attempt(step.command, cwd);
@@ -273,7 +263,7 @@ export function stepRunner(
 			if (fix.code !== 0) {
 				showOutput(fix.output, false);
 				finish(step, elapsed, { reason: `fix: ${fix.reason}` });
-				return fix.code;
+				return false;
 			}
 
 			result = await attempt(step.command, cwd);
@@ -284,8 +274,9 @@ export function stepRunner(
 		// The typecheck's own account of the workspaces it did not check again.
 		const note =
 			step.reuse === false ? findReusedSummary(result.output) : undefined;
-		finish(step, elapsed, result.code === 0 ? undefined : result, note);
-		return result.code;
+		const hasPassed = result.code === 0;
+		finish(step, elapsed, hasPassed ? undefined : result, note);
+		return hasPassed;
 	};
 
 	return {
@@ -298,8 +289,7 @@ export function stepRunner(
 			const onTree = passed.filter((pass) => pass.tree === tree);
 			return { keys: onTree.map((pass) => pass.key), tree };
 		},
-		/** Resolves to the step's exit code, or 0 for a reused pass. */
-		async run(step: CommandStep): Promise<number> {
+		async run(step: CommandStep): Promise<void> {
 			const key = passKey(step.command, step.cwd);
 			const pass =
 				reuse && step.reuse !== false
@@ -307,18 +297,16 @@ export function stepRunner(
 					: undefined;
 			if (pass) {
 				print(`✓ ${step.label} reused (${describePass(pass, Date.now())})`);
-				return 0;
+				return;
 			}
 
 			const treeBefore = tree;
-			const code = await execute(step);
+			const hasPassed = await execute(step);
 
 			// Read again: the step, or its fix, may have written files.
 			tree = reuse?.tree();
 			const isReusable = treeBefore !== undefined && step.reuse !== false;
-			if (code === 0 && isReusable) passed.push({ key, tree: treeBefore });
-
-			return code;
+			if (hasPassed && isReusable) passed.push({ key, tree: treeBefore });
 		},
 		/** A step `check` does itself: it fails with any problem. */
 		inline(step: InlineStep, problems: readonly string[]) {

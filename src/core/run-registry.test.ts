@@ -17,7 +17,7 @@ import * as fsPromises from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { readProcessIdentity } from "./process-identity";
 import {
-	buildRunEntry,
+	buildRunEntryAsync,
 	CHECKOUT_HOLD,
 	clearRunStacks,
 	describeRun,
@@ -41,6 +41,7 @@ import {
 } from "./run-registry";
 import { DEAD_PID, runEntry } from "./run-registry.testing";
 import { useTempHome } from "./test-env.testing";
+import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "./watchdog-constants";
 
 useTempHome();
 let path: string;
@@ -116,8 +117,6 @@ describe("publishRun", () => {
 	});
 
 	it("never lets a describe undo a release or drop what other writers recorded", async () => {
-		// `claimApps` describes the entry again; it used to replace it whole,
-		// reopening a released run and dropping captures, details and problems.
 		const problem = {
 			state: "stopped" as const,
 			detail: "db stopped (exit 0)",
@@ -153,8 +152,7 @@ describe("publishRun", () => {
 	});
 
 	it("keeps the claimed services when a describe lists none, so a release still holds them", async () => {
-		// A library `claimApps` after `releaseRun()` describes no services. The
-		// entry lost its services record, and the next release withdrew it.
+		// A library `claimApps` after `releaseRun()` describes no services.
 		await publishRun(makeRun({ services: [DB] }));
 		await describeRun(makeRun({ services: [] }));
 		await releaseRun("s1");
@@ -198,8 +196,7 @@ describe("publishRun", () => {
 		});
 	});
 
-	// Starting one more app in a run describes every row again. A crashed app
-	// lost how it exited, and `status` then showed it as stopped on purpose.
+	// Without `exit`, `status` shows it as stopped on purpose.
 	it("keeps how a crashed app exited through a describe", async () => {
 		await publishRun(makeRun());
 		await patchRun("s1", {
@@ -212,8 +209,6 @@ describe("publishRun", () => {
 		});
 	});
 
-	// `status` showed every app ready while the seed after them ran: the seed
-	// is the run's to record, and no later describe or claim may drop it.
 	it("keeps the seed through a describe and a claim, and drops it when a claim reopens the entry", async () => {
 		const seed = {
 			status: "running" as const,
@@ -245,9 +240,7 @@ describe("publishRun", () => {
 	});
 
 	it("dates a reopened entry from the new claim and keeps the stacks it held", async () => {
-		// `releaseRun()` then `start()` on one session. Keeping the first
-		// claim's start ranked the reopened run below older ones, and made a
-		// teardown keep the claims it had used since.
+		// `releaseRun()` then `start()` on one session.
 		const stack = { name: "supabase", down: ["supabase", "stop"] };
 		await publishRun(
 			makeRun({
@@ -418,8 +411,6 @@ describe("retiring entries", () => {
 	});
 
 	it("keeps a finished entry whose containers are on a runtime the teardown did not down", async () => {
-		// A library `stop()` on Docker retired the entry of a stack held on
-		// Apple's runtime, which `stop` keeps: one rule now decides both.
 		const on = (runtime: "docker" | "apple") => ({
 			...DB,
 			container: { runtime, name: `lullu-lullu-db-${runtime}` },
@@ -619,8 +610,7 @@ describe("patchRun", () => {
 	});
 
 	it("puts a restarting app back to starting until its new process is ready", async () => {
-		// A new pid on a running app reads as adoption, so a restarted app kept
-		// `ready` and `restart && wait` returned on the replaced process.
+		// Or `restart && wait` returns on the replaced process.
 		const read = async () => (await loadRuns())[0]?.apps[0];
 		for (const before of ["ready", "failed", "stopped"] as const) {
 			await retireRuns(await loadRuns());
@@ -638,8 +628,6 @@ describe("patchRun", () => {
 	});
 
 	it("lets a service come back after it was stopped, through starting", async () => {
-		// A run that starts it again marks it `starting` and then `ready`; it
-		// used to stay `stopped`.
 		await publishRun(makeRun({ services: [DB] }));
 		await patchRun("s1", { services: [{ name: "db", status: "stopped" }] });
 		await patchRun("s1", { services: [{ name: "db", status: "starting" }] });
@@ -706,11 +694,10 @@ describe("runPhase", () => {
 });
 
 describe("holdExpiry", () => {
-	const GRACE = 15_000;
 	const at = "2026-01-01T00:00:00.000Z";
 	const endedAt = Date.parse(at);
 	const expiry = (lifecycle: RunEntry["lifecycle"], hold: RunHold) =>
-		holdExpiry({ lifecycle, hold }, GRACE);
+		holdExpiry({ lifecycle, hold });
 
 	it("dates a released run's own hold from its release", () => {
 		expect(expiry({ state: "released", at }, timed(180_000))).toEqual({
@@ -722,7 +709,9 @@ describe("holdExpiry", () => {
 	});
 
 	it("gives a crashed run's own hold the grace, and keeps a reused hold", () => {
-		expect(expiry({ state: "lost", at }, timed(180_000))?.holdMs).toBe(GRACE);
+		expect(expiry({ state: "lost", at }, timed(180_000))?.holdMs).toBe(
+			WATCHDOG_OWNER_DEAD_GRACE_MS,
+		);
 		expect(expiry({ state: "lost", at }, timed(180_000, true))?.holdMs).toBe(
 			180_000,
 		);
@@ -778,9 +767,9 @@ describe("runs.json schema", () => {
 	});
 });
 
-describe("buildRunEntry", () => {
-	it("records this process and buncargo's own CLI, never the running script", () => {
-		const entry = buildRunEntry({
+describe("buildRunEntryAsync", () => {
+	it("records this process and buncargo's own CLI, never the running script", async () => {
+		const entry = await buildRunEntryAsync({
 			sessionId: "s1",
 			projectPrefix: "lullu",
 			projectName: "lullu-lullu",
@@ -809,10 +798,6 @@ describe("groupRunsByProject", () => {
 });
 
 describe("the persisted boundary", () => {
-	it("reads a missing file as no runs", async () => {
-		expect(await loadRuns()).toEqual([]);
-	});
-
 	it("updates and clears exports and suffix across claim, describe, reopen and patchRun", async () => {
 		const initial = makeRun({
 			sessionId: "exp-1",

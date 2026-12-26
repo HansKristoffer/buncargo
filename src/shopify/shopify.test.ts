@@ -9,10 +9,16 @@ import {
 import { join } from "node:path";
 import { runChecks } from "../cli/checks";
 import { validateConfig } from "../config";
-import { fakeBinary, useTempDirs, withEnv } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	useTempDirs,
+	withEnv,
+	writeFiles,
+} from "../core/test-env.testing";
 import type { AnyDevEnvironment, IntegrationConfig } from "../types";
 import {
 	parseShopifyAppConfig,
+	setTopLevelKey,
 	shopifyConfigFile,
 	shopifyConfigName,
 } from "./app-config";
@@ -21,11 +27,10 @@ import {
 	isShopifySessionExpired,
 	readShopifySession,
 	shopifyAppInfo,
-	shopifyCli,
 	shopifyLogin,
 } from "./cli";
 import { shopify, storeLinks } from "./index";
-import { mergeLinkedConfig, setDevStoreUrl, setTopLevelKey } from "./link";
+import { mergeLinkedConfig, setDevStoreUrl } from "./link";
 import { ensureShopifyLogin } from "./login";
 import { patchWebDirectories, renderShopifyWebToml } from "./web";
 
@@ -65,10 +70,7 @@ function repo(files: Record<string, string>): string {
 		join(root, "package.json"),
 		JSON.stringify({ workspaces: ["extensions/*"] }),
 	);
-	for (const [path, content] of Object.entries(files)) {
-		mkdirSync(join(root, path, ".."), { recursive: true });
-		writeFileSync(join(root, path), content);
-	}
+	writeFiles(root, files);
 	return root;
 }
 
@@ -133,6 +135,13 @@ describe("web toml", () => {
 			web_directories: [".buncargo/shopify/web"],
 		});
 	});
+
+	it("replaces an indented web_directories over several lines", () => {
+		const toml = 'client_id = "x"\n  web_directories = [\n    "a",\n  ] # b\n';
+		expect(patchWebDirectories(toml)).toBe(
+			'client_id = "x"\nweb_directories = [".buncargo/shopify/web"]\n',
+		);
+	});
 });
 
 describe("shopify checks", () => {
@@ -179,7 +188,7 @@ describe("shopify checks", () => {
 		expect(agree?.ok).toBe(false);
 		// Scopes differ; the app proxy's path is the same on both hosts.
 		expect(agree?.detail).toContain(
-			"prod vs shopify.app.toml: scope write_orders only in the first",
+			"prod vs shopify.app.toml: scope write_orders only in prod",
 		);
 		expect(agree?.detail).not.toContain("app_proxy");
 	});
@@ -377,13 +386,6 @@ describe("helpers", () => {
 			"Dev store": "https://s.myshopify.com",
 		});
 		expect(storeLinks(undefined, "abc")).toEqual({});
-	});
-
-	it("checks the tested CLI range", () => {
-		expect(shopifyCli.isTested("3.93.1")).toBe(true);
-		expect(shopifyCli.isTested("4.8.2")).toBe(true);
-		expect(shopifyCli.isTested("3.80.0")).toBe(false);
-		expect(shopifyCli.isTested("5.0.0")).toBe(false);
 	});
 });
 

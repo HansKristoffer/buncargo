@@ -96,6 +96,7 @@ describe("integration stacks", () => {
 				port: env.ports.api,
 				url: env.urls.api,
 				loopbackUrl: env.loopbackUrls.api,
+				protocol: "tcp",
 				status: "ready",
 				stack: "fake",
 			},
@@ -104,6 +105,9 @@ describe("integration stacks", () => {
 				port: env.ports.db,
 				url: env.urls.db,
 				loopbackUrl: env.loopbackUrls.db,
+				preset: "postgres",
+				protocol: "tcp",
+				tablePlusUrl: expect.any(String),
 				status: "ready",
 				stack: "fake",
 			},
@@ -125,8 +129,6 @@ describe("integration stacks", () => {
 	});
 
 	it("reads as running once a start brought its stack up, until a stop", async () => {
-		// With no Compose service to ask the runtime about, a stack-only
-		// config always read as not running.
 		const log = join(root, "running.log");
 		const env = createDevEnvironment(stackConfig(log), { root });
 		expect(await env.isRunning()).toBe(false);

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { readCurrentProcessIdentity } from "../process-identity";
+import { readProcessIdentity } from "../process-identity";
 import { ownersAliveSync } from "../process-identity-sync";
 import { useTempHome } from "../test-env.testing";
 import { getTailscaleServePath } from "./paths";
 import type { ServeConfig, TailscaleCommandResult } from "./tailscale-cli";
+import { fail, ok } from "./tailscale-result.testing";
 import {
 	activateTailscaleServe,
 	diagnoseTailscaleHosts,
@@ -32,17 +33,6 @@ const DEAD = 9191;
 
 // The serve state file lives in ~/.buncargo: each test starts without one.
 useTempHome();
-
-const ok = (stdout = ""): TailscaleCommandResult => ({
-	exitCode: 0,
-	stdout,
-	stderr: "",
-});
-const fail = (stderr: string): TailscaleCommandResult => ({
-	exitCode: 1,
-	stdout: "",
-	stderr,
-});
 
 const runningStatus = JSON.stringify({
 	BackendState: "Running",
@@ -211,8 +201,7 @@ describe("Serve entry owners (ownersAliveSync)", () => {
 	const isServeOwnerAlive = (owner: ServeOwner) =>
 		ownersAliveSync([owner])(owner);
 
-	// `--bg` entries survive a reboot and the pid goes to another process:
-	// the sweep kept the entry and readers advertised its URL.
+	// `--bg` entries survive a reboot, and the pid goes to another process.
 	it("ends an entry whose pid now belongs to another process", () => {
 		expect(
 			isServeOwnerAlive({ pid: process.ppid, processIdentity: "v2:ended" }),
@@ -223,7 +212,7 @@ describe("Serve entry owners (ownersAliveSync)", () => {
 		expect(
 			isServeOwnerAlive({
 				pid: process.pid,
-				processIdentity: readCurrentProcessIdentity(),
+				processIdentity: readProcessIdentity(process.pid),
 			}),
 		).toBe(true);
 		expect(isServeOwnerAlive({ pid: process.pid })).toBe(true);

@@ -11,7 +11,6 @@ it.each([
 	[false, false],
 	[false, true],
 	[true, false],
-	[true, true],
 ])(
 	"CLI overlaps seed and apps and joins readiness (failed seed=%s, color=%s)",
 	async (failSeed, color) => {

@@ -51,7 +51,6 @@ import { startPublicTunnels } from "../core/tunnel";
 import { WATCHDOG_IDLE_TIMEOUT_MS } from "../core/watchdog-constants";
 import {
 	type BackgroundServices,
-	type EnvironmentInternals,
 	internalsOf,
 	type Prepared,
 	type PreparedSeed,
@@ -64,14 +63,14 @@ import {
 import { assertSeedSucceeded } from "../environment/seed-startup";
 import { planStart, startableApps } from "../planning";
 import type {
+	AnyApps,
 	AnyDevEnvironment,
-	AppConfig,
+	AnyServices,
 	CliOptions,
 	DevEnvironment,
 	LinkInspection,
 	ResolvedApp,
 	SeedOutcome,
-	ServiceConfig,
 } from "../types";
 import { checkMenuBarAppUpdate, offerMenuBarApp } from "./bar-offer";
 import {
@@ -115,11 +114,7 @@ import {
 	warnSkippedLeaseApps,
 } from "./dev-leases";
 import { planLinkedStarts, startLinkedCheckouts } from "./dev-links";
-import {
-	formatTuiInfoLines,
-	hostsModeLabel,
-	openDevOutput,
-} from "./dev-output";
+import { formatTuiInfoLines, openDevOutput } from "./dev-output";
 import {
 	createTunnelCoordinator,
 	type DevTunnelCoordinator,
@@ -140,28 +135,19 @@ import {
 	type RunFailure,
 } from "./run-failure";
 import {
-	acceptTakeover,
-	initialTakeover,
 	promptTakeover,
 	promptUnhealthyTakeover,
 	shouldOfferTakeover,
 	stopRunningApps,
-	type TakeoverCandidates,
+	type TakeoverDecision,
 	takeoverCandidates,
 } from "./takeover";
-import {
-	assertConfiguredApps,
-	seedSelectionError,
-	validateDevStart,
-} from "./validate-dev-start";
+import { assertConfiguredApps, validateDevStart } from "./validate-dev-start";
 
 /** `undefined` keeps the process alive; a number is the exit code to use. */
 type DevFlowExit = number | undefined;
 
-function logSelectedAppsSummary(
-	classified: ClassifiedCliApps,
-	skippedNames: string[],
-): void {
+function logSelectedAppsSummary(classified: ClassifiedCliApps): void {
 	const startNames = Object.keys(classified.startApps);
 	const reusedNames = Object.keys(classified.reusedApps);
 	const { inferredReuseNames } = classified;
@@ -176,11 +162,6 @@ function logSelectedAppsSummary(
 	if (inferredReuseNames.length > 0) {
 		log.info(
 			`ℹ Inferred reuse from busy port: ${joinColoredNames(inferredReuseNames)}`,
-		);
-	}
-	if (skippedNames.length > 0) {
-		log.info(
-			`⏭️  Skipped (lease held by another run): ${joinColoredNames(skippedNames)}`,
 		);
 	}
 }
@@ -202,17 +183,13 @@ function trackRunning(
 }
 
 /**
- * How long this run's containers are held after it exits.
- *
- * `false` means as long as the checkout exists: what `--keep-containers`
- * asks for, and what a one-shot mode like `--up-only` means by leaving them
- * up. `undefined` defers to `options.autoShutdown`.
+ * How long this run's containers are held after it exits: `false` as long as
+ * the checkout exists, `undefined` defers to `options.autoShutdown`.
  */
 function resolveIdleTimeout(args: DevArgs): number | false | undefined {
 	if (args.values["keep-containers"]) return false;
-	// Before the one-shot default: `--up-only --watchdog-timeout=5` is someone
-	// asking for a hold in as many words, and silently ignoring it would leave
-	// the containers up forever.
+	// Before the one-shot default, which would ignore the hold asked for by
+	// `--up-only --watchdog-timeout=5`.
 	const minutes = args.values["watchdog-timeout"];
 	if (minutes !== undefined) return Number.parseInt(minutes, 10) * 60_000;
 	if (isOneShot(args.values)) return false;
@@ -264,8 +241,8 @@ interface DevRunState {
  * once it ends, unless it ended because its apps did.
  */
 export async function runCli<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 >(
 	env: DevEnvironment<TServices, TApps>,
 	options: RunCliOptions = {},
@@ -330,8 +307,6 @@ async function runDevCommand(
 		failureContext: { setupHints: [] },
 		reachedReady: false,
 	};
-	// The first SIGINT/SIGTERM/SIGHUP aborts the run with `RunInterrupted`; a
-	// second exits, unless apps are still stopping (`dev-interrupts.ts`).
 	const interrupts = listenForInterrupts({
 		clock: MONOTONIC_CLOCK.now,
 		stopping: () => [...run.runningApps],
@@ -368,6 +343,9 @@ async function runDevCommand(
 	process.on("uncaughtException", onCrash);
 	process.on("unhandledRejection", onCrash);
 
+	// Loaded only in the background run that reports to `dev --detach`.
+	const detached =
+		detachedRunMode() === undefined ? undefined : await import("./dev-detach");
 	const ownTimer =
 		options.timer ??
 		(timingRequested(args.values)
@@ -376,12 +354,7 @@ async function runDevCommand(
 	// A detached run's breakdown also goes to its report, for the
 	// `dev --detach --timing` waiting on it.
 	const timer =
-		detachedRunMode() === undefined
-			? ownTimer
-			: (await import("./dev-detach")).reportingDetachedTiming(
-					ownTimer,
-					env.root,
-				);
+		detached?.reportingDetachedTiming(ownTimer, env.root) ?? ownTimer;
 
 	let activeEnv = env;
 	let tunnels: DevTunnelCoordinator | undefined;
@@ -406,11 +379,8 @@ async function runDevCommand(
 		}
 	});
 	commandScope.defer(() => teardown(activeEnv, tunnels, connect));
-	commandScope.defer(() => {
-		// A run interrupted before it was ready ends here too; its breakdown
-		// is the one `--timing` was asked for.
-		timer.report();
-	});
+	// Also for a run interrupted before it was ready.
+	commandScope.defer(() => timer.report());
 	commandScope.defer(async () => {
 		if (failure && !run.reachedReady && !isOneShot(args.values)) {
 			await internalsOf(activeEnv).teardownFailedBoot();
@@ -472,6 +442,7 @@ async function runDevCommand(
 				tunnels,
 				connect,
 				timer,
+				detached,
 				signal: controller.signal,
 			});
 			// A run that only held services returns normally from the abort.
@@ -487,9 +458,8 @@ async function runDevCommand(
 			failure = describeDevFailure(error, run.failureContext);
 		}
 
-		if (failure && detachedRunMode() !== undefined) {
-			const { appendDetachedReport } = await import("./dev-detach");
-			appendDetachedReport(activeEnv.root, "failures", [failure]);
+		if (failure) {
+			detached?.appendDetachedReport(activeEnv.root, "failures", [failure]);
 		}
 	} finally {
 		await commandScope.close();
@@ -518,35 +488,21 @@ async function teardown(
 	connect: DevConnect | undefined,
 ): Promise<void> {
 	await flushRunPatches(env);
-	const warnings: string[] = [];
-	const scope = new ResourceScope();
-	scope.deferParallel([
-		() => tunnels?.stop(),
-		() => connect?.stop(),
-		async () => {
-			warnings.push(...(await releaseNamedHosts(namedHostsOf(env))));
-		},
-		() => releaseLeases(env.sessionId),
-		// Releases rather than withdraws: a run that owns containers leaves
-		// its entry behind, because that entry is what tells the sweep the
-		// containers may still be reused and for how long. A run with none
-		// is withdrawn outright, there being nothing to come back for.
-		() => env.releaseRun(),
+	const [hosts, ...others] = await Promise.allSettled([
+		releaseNamedHosts(namedHostsOf(env)),
+		tunnels?.stop(),
+		connect?.stop(),
+		releaseLeases(env.sessionId),
+		// Releases rather than withdraws: the entry of a run that owns containers
+		// tells the sweep how long they may still be reused.
+		env.releaseRun(),
 	]);
-	await scope.close(
-		{ ok: true },
-		{
-			onError: (error) => {
-				const reasons =
-					error instanceof AggregateError ? error.errors : [error];
-				for (const reason of reasons) {
-					log.warn(`Cleanup failed: ${String(reason)}`);
-				}
-			},
-		},
-	);
-
-	for (const warning of warnings) log.warn(warning);
+	for (const result of [hosts, ...others]) {
+		if (result.status === "rejected") warnCleanupFailed(result.reason);
+	}
+	if (hosts.status === "fulfilled") {
+		for (const warning of hosts.value) log.warn(warning);
+	}
 }
 
 /** Ask, or refuse without a terminal, before `--reset` or `--down --all`. */
@@ -577,16 +533,16 @@ async function confirmDestructiveMode(
 }
 
 /**
- * The classification once the takeover moved `taken` here: started, no longer
- * reused. Its `portOwners` are gone: stopping the servers outdated them.
+ * The classification once the takeover moved `taken` here. Its `portOwners`
+ * are gone: stopping the servers outdated them.
  */
 export function withTakenOver(
 	classified: Readonly<ClassifiedCliApps>,
-	taken: { names: readonly string[]; apps: Record<string, ResolvedApp> },
+	taken: Record<string, ResolvedApp>,
 ): ClassifiedCliApps {
-	const moved = new Set(taken.names);
+	const moved = new Set(Object.keys(taken));
 	return {
-		startApps: { ...classified.startApps, ...taken.apps },
+		startApps: { ...classified.startApps, ...taken },
 		reusedApps: Object.fromEntries(
 			Object.entries(classified.reusedApps).filter(
 				([name]) => !moved.has(name),
@@ -600,10 +556,9 @@ export function withTakenOver(
 }
 
 /**
- * What a run does once its leases are taken: spawn its apps, `hold` what it
- * has (services, tunnels it opens, sharing) until it is told to stop, end
- * because every selected app already runs elsewhere, or refuse because a
- * lease held elsewhere left it with nothing at all.
+ * What a run does once its leases are taken. `hold` keeps what it has
+ * (services, tunnels, sharing) open; `refuse` means a lease held elsewhere
+ * left it with nothing at all.
  */
 export function decideSpawn(input: {
 	startNames: readonly string[];
@@ -636,17 +591,15 @@ async function runDevFlow(
 		tunnels: DevTunnelCoordinator;
 		connect: DevConnect | undefined;
 		timer: PhaseTimer;
+		detached: typeof import("./dev-detach") | undefined;
 		signal: AbortSignal;
 	},
 ): Promise<DevFlowExit> {
-	const { tunnels, connect, timer, signal } = options;
+	const { tunnels, connect, timer, detached, signal } = options;
 	const { failureContext } = run;
 	const pipeline = internalsOf(env);
 	const { config } = pipeline;
 	const oneShot = isOneShot(args.values);
-	// Loaded only in the background run that reports to `dev --detach`.
-	const detached =
-		detachedRunMode() !== undefined ? await import("./dev-detach") : undefined;
 
 	await confirmDestructiveMode(env, args);
 
@@ -726,11 +679,8 @@ async function runDevFlow(
 		},
 	};
 
-	// Fired now, awaited before named hosts and the claim: an expired
-	// Infisical session stops the run before any container or app starts, with
-	// the login to run, instead of hanging inside every app's own loader. It
-	// overlaps the checks and preflight; `prepare()` and the apps reuse its
-	// token.
+	// Overlaps the checks, and is awaited before named hosts and the claim: an
+	// expired Infisical session must stop the run before anything starts.
 	const secretsSession = pipeline.secretsSession(prepareOptions);
 	void secretsSession.catch(() => {});
 
@@ -825,10 +775,8 @@ async function runDevFlow(
 		log.info("No selected endpoints to share through frp.");
 	}
 
-	// Before the ports are allocated: a stale stack still holding them would
-	// move this checkout's block, or fail the service preflight.
-	// Removing a stack cannot be undone by a retry, so the secrets session
-	// settles first. Allocating below overlaps it: a retry just redoes it.
+	// Before the ports are allocated, which a stale stack may hold. A retry
+	// cannot undo the removal, so the secrets session settles first.
 	if (args.values["replace-stale"]) {
 		await timer.measure("secrets session", () => secretsSession);
 		await timer.measure("stale stacks", () =>
@@ -846,8 +794,7 @@ async function runDevFlow(
 
 	await timer.measure("secrets session", () => secretsSession);
 
-	// Held rather than printed: a run that takes over another one activates a
-	// second time, and only that attempt describes the URLs the banner prints.
+	// Held rather than printed: a takeover activates again.
 	let hostsWarnings = oneShot
 		? []
 		: await timer.measure("hosts", () =>
@@ -902,41 +849,58 @@ async function runDevFlow(
 			context: { root: env.root, projectName: env.projectName },
 			runtime,
 			portMode: env.portMode,
-			skipContainers: !hasServices,
 		});
-	let classifiedApps: ClassifiedCliApps = oneShot
-		? { startApps: {}, reusedApps: {}, inferredReuseNames: [], unhealthy: [] }
-		: await timer.measure("app ports", () => classify(appsForDev));
+
+	if (args.values.migrate || args.values["up-only"]) {
+		env.logInfo(undefined, undefined, plan);
+		log.success(
+			args.values.migrate ? "Migrations are up to date" : "Services are ready",
+		);
+		return 0;
+	}
+
+	if (args.values.seed) {
+		if (prepared.seed.kind !== "after-apps") {
+			assertCliSeeded(prepared.seed);
+			return 0;
+		}
+		await seedWithItsApps(env, run, prepared, prepared.seed.apps, {
+			classify,
+			timer,
+			signal,
+		});
+		return 0;
+	}
+
+	let classifiedApps = await timer.measure("app ports", () =>
+		classify(appsForDev),
+	);
 
 	// Whatever is taken over below, by whichever rule: its lease follows.
-	let takeover = initialTakeover(args.values.takeover && !oneShot);
-	async function takeOver(candidates: TakeoverCandidates) {
+	let takeover: TakeoverDecision = args.values.takeover ? "all" : new Set();
+	async function takeOver(apps: Record<string, ResolvedApp>) {
+		const names = Object.keys(apps);
 		// Never begun once interrupted: it kills the other run's servers, and
 		// an interrupted run would not start them here.
 		signal.throwIfAborted();
-		takeover = acceptTakeover(takeover, candidates.names);
+		if (takeover !== "all") takeover = new Set([...takeover, ...names]);
 		log.line();
-		await stopRunningApps(candidates.names, env.ports, {
-			root: env.root,
-			apps: candidates.apps,
-			runtime,
-			skipContainers: !hasServices,
-		});
+		await stopRunningApps(apps, env.ports, { root: env.root, runtime });
 		hostsWarnings = await activateNamedHosts(
 			namedHostsOf(env),
 			{
 				enabled: !args.values["no-hosts"],
 				signal,
-				takeover: candidates.names,
+				takeover: names,
 			},
 			machineNamedHostsDeps,
 		);
-		classifiedApps = withTakenOver(classifiedApps, candidates);
+		classifiedApps = withTakenOver(classifiedApps, apps);
 	}
 	// Explicit takeover precedes public URL inheritance as well as private URL acquisition.
-	if (takeover.kind === "all") {
-		const candidates = takeoverCandidates(classifiedApps.reusedApps, env.ports);
-		if (candidates.names.length) await takeOver(candidates);
+	if (takeover === "all") {
+		const candidates = takeoverCandidates(classifiedApps.reusedApps);
+		if (Object.keys(candidates).length > 0) await takeOver(candidates);
 	}
 
 	// A sibling run's server failing its health check is not worth reusing:
@@ -945,21 +909,16 @@ async function runDevFlow(
 	const [firstUnhealthy] = classifiedApps.unhealthy;
 	if (firstUnhealthy) {
 		const unhealthy = classifiedApps.unhealthy;
+		const { reusedApps } = classifiedApps;
 		const candidates = takeoverCandidates(
-			Object.fromEntries(
-				unhealthy.flatMap(({ name }) => {
-					const app = classifiedApps.reusedApps[name];
-					return app ? [[name, app]] : [];
-				}),
-			),
-			env.ports,
+			Object.fromEntries(unhealthy.map(({ name }) => [name, reusedApps[name]])),
 		);
-		const replaceable =
-			!oneShot && candidates.names.length === unhealthy.length;
+		const names = Object.keys(candidates);
+		const replaceable = names.length === unhealthy.length;
 		const accepted =
 			replaceable &&
 			(unhealthy.every((app) => app.detached) ||
-				(isInteractive() && (await promptUnhealthyTakeover(candidates.names))));
+				(isInteractive() && (await promptUnhealthyTakeover(names))));
 		if (!accepted) {
 			throw new CliError(
 				unhealthyAppMessage(firstUnhealthy),
@@ -971,7 +930,6 @@ async function runDevFlow(
 		await takeOver(candidates);
 	}
 
-	// Never in a one-shot mode, which says it ignores the flag (`ignoredFlagWarnings`).
 	if (exposeRequested(args.values)) {
 		await tunnels.planExpose({
 			exposeValue: exposeTargets(args.values),
@@ -981,60 +939,22 @@ async function runDevFlow(
 		});
 	}
 
-	// The modes below exit before the takeover, so nothing is going to retry
-	// the activation for them and their warnings are already final.
-	if (oneShot) flushHostsWarnings();
-
-	if (args.values.migrate) {
-		env.logInfo(undefined, undefined, plan);
-		log.line();
-		log.success("Migrations applied successfully");
-		return 0;
-	}
-
-	if (args.values.seed) {
-		if (prepared.seed.kind === "after-apps") {
-			const { apps } = prepared.seed;
-			await seedWithItsApps(env, run, prepared, apps, {
-				classify,
-				timer,
-				signal,
-			});
-			return seedingComplete();
-		}
-		return reportCliSeed(
-			env,
-			config.seed,
-			prepared.seed,
-			plan.requiredServiceKeys,
-			appsForDev,
-		);
-	}
-
-	if (args.values["up-only"]) {
-		env.logInfo(undefined, undefined, plan);
-		log.line();
-		log.success("Containers started. Environment ready.");
-		log.line();
-		return 0;
-	}
-
 	classifiedApps = {
 		...classifiedApps,
 		startApps: startableApps(classifiedApps.startApps, false),
 	};
-	// Services and no app buncargo runs: the containers are the run. It holds
-	// them until Ctrl-C like any other run, rather than releasing them to the
-	// idle hold the moment they are up.
+	// Services and no app buncargo runs: the run holds the containers until
+	// Ctrl-C.
 	const servicesOnly = hasServices && !spawnsApps;
 
 	// Decided before the summary and the banner, so both describe what this run
 	// ends up doing rather than a reuse the takeover is about to undo.
-	const running = takeoverCandidates(classifiedApps.reusedApps, env.ports);
+	const running = takeoverCandidates(classifiedApps.reusedApps);
+	const runningNames = Object.keys(running);
 	const offerTakeover = shouldOfferTakeover({
 		decision: takeover,
 		nothingToSpawn: Object.keys(classifiedApps.startApps).length === 0,
-		candidates: running.names.length,
+		candidates: runningNames.length,
 		pendingTunnels: tunnels.hasPendingTargets(),
 		inheritsPublicUrls: tunnels.inheritsPublicUrls(),
 		sharing: connect?.active === true,
@@ -1052,7 +972,7 @@ async function runDevFlow(
 		// seed on once its apps were ready, as this run would have.
 		const existingRun = await attachModule?.findAttachableRun(
 			env.root,
-			running.names,
+			runningNames,
 			env,
 			prepared.seed,
 		);
@@ -1096,22 +1016,16 @@ async function runDevFlow(
 				});
 			}
 			await takeOver(running);
-		} else if (await promptTakeover(running.names)) {
+		} else if (await promptTakeover(runningNames)) {
 			await takeOver(running);
 		}
 	}
 
 	flushHostsWarnings();
 
-	// Leases before anything spawns, then the run's entry: a refused lease
-	// ends this run, and the registry should never show it as starting. A
-	// skipped one (an `essential: false` app, the Shopify CLI) leaves the
-	// spawn set here, so the summary, the banner and the registry describe
-	// the run that actually happens, and says why where it can be seen.
-	// Published after the takeover has been decided: before it, the app
-	// classification still describes a reuse the takeover is about to undo,
-	// and `env.urls` may still hold the localhost fallback from the refused
-	// first activation.
+	// Leases before the run's entry: a refused lease ends this run, and the
+	// registry must never show it as starting. Both after the takeover, which
+	// can still change what is reused and what `env.urls` holds.
 	signal.throwIfAborted();
 	// Wave 1 reuses the classification's port snapshot unless something since
 	// may have aged it: tunnels looked up, a takeover asked about, or a lease,
@@ -1160,10 +1074,7 @@ async function runDevFlow(
 	// and a GitHub round trip never sits between the user and their servers.
 	void checkMenuBarAppUpdate(signal);
 
-	logSelectedAppsSummary(
-		classifiedApps,
-		leaseSkips.map((skip) => skip.app),
-	);
+	logSelectedAppsSummary(classifiedApps);
 
 	if (!exposeRequested(args.values)) {
 		env.logInfo(undefined, undefined, {
@@ -1183,7 +1094,7 @@ async function runDevFlow(
 		if (withLinks) await startLinks(await resolveLinks(), "after", signal);
 
 		log.success("Selected apps are already running. Nothing to start.");
-		if (running.names.length > 0 && !askTakeover) {
+		if (runningNames.length > 0 && !askTakeover) {
 			log.hint("Pass --takeover to stop them and run here instead.");
 		}
 		return undefined;
@@ -1201,13 +1112,11 @@ async function runDevFlow(
 			new Set(plan.requiredServiceKeys),
 		),
 	);
-	// A run that left apps out can take them on later (the TUI's `r`, `buncargo
-	// restart` / `buncargo start`): every app it left out. A run that spawns
-	// nothing has no session to take one on.
+	// What the run can take on later (the TUI's `r`, `buncargo start`). One that
+	// spawns nothing has no session to take an app on.
 	const leftOut = holds ? [] : leftOutApps(env.apps, runApps);
 	detached?.recordDetachedReport(env.root, { notStarted: leftOut });
-	// A restart of one of these empties its data: the run seeds it again. So
-	// does one of an app the seed needs while the seed runs, which stops it.
+	// Restarting one of these empties its data, so the run seeds it again.
 	const reseeding = reseedingApps(prepared.seed, env.apps);
 	let seedRuns: Pick<SeedRuns, "rerunsAfterRestart"> | undefined;
 	const reseed = config.seed
@@ -1230,7 +1139,7 @@ async function runDevFlow(
 				root: env.root,
 				portOffset: env.portOffset,
 				profile: pipeline.activeProfile,
-				hostsMode: hostsModeLabel(env.hosts),
+				hosts: env.hosts,
 				egressGuard: config.egressGuard,
 				ports: env.ports,
 				urls: env.urls,
@@ -1308,26 +1217,14 @@ async function runDevFlow(
 				}
 			}
 
-			const publishSource = {
-				sessionId: env.sessionId,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				publicUrls: env.publicUrls,
-				hosts: env.hosts,
-				apps: env.apps,
-				details: env.details,
-				exportedEnv: (selection?: {
-					apps?: readonly string[];
-					services?: readonly string[];
-					production?: boolean;
-				}) =>
-					pipeline.exportedEnv({
-						apps: [...new Set([...Object.keys(appsForDev), ...startedApps()])],
-						services: plan.requiredServiceKeys,
-						production: false,
-						...selection,
-					}),
-			};
+			const exportedEnv = () =>
+				pipeline.exportedEnv({
+					apps: [...new Set([...Object.keys(appsForDev), ...startedApps()])],
+					services: plan.requiredServiceKeys,
+					production: false,
+				});
+			const recordUrls = () =>
+				recordAppUrls(env, Object.keys(appsForDev), exportedEnv);
 
 			run.pendingServices = undefined;
 			await pipeline.spawn(claimed, {
@@ -1336,7 +1233,7 @@ async function runDevFlow(
 				prepare: holds
 					? async (sessionSignal) => {
 							await tunnels.openOwnedTunnels(sessionSignal);
-							void recordAppUrls(publishSource, Object.keys(appsForDev));
+							void recordUrls();
 						}
 					: undefined,
 				onSeedReady: () => {
@@ -1346,7 +1243,9 @@ async function runDevFlow(
 						});
 					}
 				},
-				stayOpen: holds ? untilAborted : undefined,
+				stayOpen: holds
+					? { output: view.output, until: untilAborted }
+					: undefined,
 				onReady: async (readySignal) => {
 					run.reachedReady = true;
 					if (!holds) timer.record("app readiness", appsElapsed());
@@ -1381,7 +1280,7 @@ async function runDevFlow(
 						.releaseRun()
 						.catch((error) =>
 							log.warn(
-								`Could not release this run in ~/.buncargo/runs.json: ${String(error)}. Retrying as the run ends.`,
+								`Could not release this run in ~/.buncargo/runs.json: ${getErrorMessage(error)}. Retrying as the run ends.`,
 							),
 						);
 				},
@@ -1429,10 +1328,10 @@ async function runDevFlow(
 					await timer.measure("tunnels", () =>
 						tunnels.openOwnedTunnels(signal),
 					);
-					void recordAppUrls(publishSource, Object.keys(appsForDev));
+					void recordUrls();
 				},
 				onCapture: async (app, captured) => {
-					void recordRunCapture(publishSource, app, captured);
+					void recordRunCapture(env, app, captured, exportedEnv);
 				},
 				// Nothing to wait for without --expose, so needsPublicUrls apps
 				// join wave 1 and get health-checked like everything else.
@@ -1557,7 +1456,7 @@ async function seedWithItsApps(
 			const pids = await internalsOf(env).seedWithPrerequisites(prepared, {
 				apps: startApps,
 				reused: classified.reusedApps,
-				leasePolicy: cliLeasePolicy({ takeover: () => initialTakeover(false) }),
+				leasePolicy: cliLeasePolicy({ takeover: () => new Set() }),
 				signal,
 				open: async (claimed) => {
 					const [firstSkip] = claimed.skipped;
@@ -1595,9 +1494,8 @@ async function seedWithItsApps(
 }
 
 /**
- * The apps `--apps` or `--profile` select, `undefined` for every app. argv
- * only ever yields plain strings: every `--apps` name is checked against the
- * config's app keys here, before planning trusts them.
+ * The apps `--apps` or `--profile` select, `undefined` for every app. Planning
+ * trusts the names, so a typo in `--apps` is refused here.
  */
 function selectDevApps(
 	env: Pick<AnyDevEnvironment, "apps" | "profiles">,
@@ -1605,7 +1503,7 @@ function selectDevApps(
 ): string[] | undefined {
 	const names = requestedApps(args);
 	if (names === undefined) return selectProfileApps(env, args.values.profile);
-	assertConfiguredApps(Object.keys(env.apps), names);
+	assertConfiguredApps(Object.keys(env.apps), names, "--apps");
 	return names;
 }
 
@@ -1630,21 +1528,14 @@ export function selectProfileApps(
 }
 
 /**
- * `--seed` forces the seed in preparation, so an explicit seed request
- * ignores `seed.check` and "not needed" can only mean the selection left out
- * its services. Exits 1 on failure, like every other flow.
+ * Throws unless `--seed` seeded. Preparation forced it past `seed.check`, and
+ * `validateDevStart` refused a selection without its services.
  */
-function reportCliSeed(
-	env: Pick<AnyDevEnvironment, "services" | "apps">,
-	seedConfig: EnvironmentInternals["config"]["seed"],
-	seed: PreparedSeed,
-	selectedServices: readonly string[],
-	selectedApps: Readonly<Record<string, ResolvedApp>>,
-): number {
+function assertCliSeeded(seed: PreparedSeed): void {
 	const outcome: SeedOutcome =
 		seed.kind === "ran" ? seed.outcome : { status: "not-needed" };
 
-	return typedSwitch(outcome, "status", {
+	typedSwitch(outcome, "status", {
 		"not-configured": () => {
 			throw new CliError("No seed command is configured.", [
 				"Add a seed block to your dev config:",
@@ -1652,21 +1543,12 @@ function reportCliSeed(
 			]);
 		},
 		"not-needed": () => {
-			throw (
-				seedSelectionError(seedConfig, selectedServices, env, selectedApps) ??
-				new CliError("The seed did not run for this selection.")
-			);
+			throw new CliError("The seed did not run for this selection.");
 		},
 		// The run's failure block shows the seed's last lines.
 		failed: (failed) => {
 			throw new SeedFailedError(failed);
 		},
-		succeeded: seedingComplete,
+		succeeded: () => {},
 	});
-}
-
-function seedingComplete(): number {
-	log.line();
-	log.success("Seeding complete");
-	return 0;
 }

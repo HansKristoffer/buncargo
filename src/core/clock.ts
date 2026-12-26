@@ -1,10 +1,7 @@
 /**
- * Shared clock and timer seam for deadline loops, registry watches, phase
- * timers and interrupt handlers.
- *
- * Monotonic callers (`deadline`, `timing`, `dev-interrupts`) read
- * {@link MONOTONIC_CLOCK} (`performance.now`); wall-clock callers comparing
- * epoch timestamps (`run-registry-watch`) read {@link WALL_CLOCK} (`Date.now`).
+ * Shared clock and timer seam. Durations and deadlines read
+ * {@link MONOTONIC_CLOCK}, which no system time change moves; comparisons with
+ * recorded epoch timestamps read {@link WALL_CLOCK}.
  */
 
 export interface Clock {
@@ -18,13 +15,11 @@ function systemSetTimer(fire: () => void, ms: number): () => void {
 	return () => clearTimeout(timer);
 }
 
-/** Monotonic clock backed by `performance.now` and `setTimeout`. */
 export const MONOTONIC_CLOCK: Clock = {
 	now: () => performance.now(),
 	setTimer: systemSetTimer,
 };
 
-/** Wall clock backed by `Date.now` and `setTimeout`. */
 export const WALL_CLOCK: Clock = {
 	now: Date.now,
 	setTimer: systemSetTimer,

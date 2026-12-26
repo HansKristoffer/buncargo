@@ -11,15 +11,9 @@ import { getCertPath } from "./paths";
 import { loadHostRoutes } from "./registry";
 
 /**
- * Minting the leaf certificate the :443 proxy serves.
- *
- * This is deliberately CLI-side work. The daemon runs as root under
- * launchd/systemd, where Homebrew is not on `PATH` and shelling out is the one
- * thing a supervised root process should avoid; the CLI runs as the user, where
- * `mkcert` resolves the same way it does interactively.
- *
- * One certificate covers every registered hostname on the machine, so whichever
- * run last changed the registry mints for the union.
+ * Minting the one leaf certificate the :443 proxy serves, for every registered
+ * hostname on the machine. CLI-side work: the root daemon has no Homebrew on
+ * its `PATH` and must not shell out.
  */
 
 /**
@@ -29,9 +23,8 @@ import { loadHostRoutes } from "./registry";
 const MINT_TIMEOUT_MS = 30_000;
 
 /**
- * How long a run waits for that lock: longer than one mint may hold it. A run
- * that gives up first falls back to `localhost:port`, though the certificate
- * it waited for was about to cover it.
+ * How long a run waits for that lock: longer than one mint may hold it, or the
+ * run falls back to `localhost:port` just before it was covered.
  */
 const MINT_LOCK_TIMEOUT_MS = MINT_TIMEOUT_MS + 5_000;
 
@@ -46,13 +39,7 @@ export const machineMkcert: MkcertSource = {
 	download: ensureMkcert,
 };
 
-/**
- * Download `mkcert` for a mint that is due.
- *
- * A cache that has been cleared must not cost a developer their named URLs.
- * The download is a user-owned file and the CA is already trusted, so this
- * asks for no password: only installing the service does.
- */
+/** Download `mkcert` for a mint that is due. Asks for no password. */
 async function downloadMkcert(mkcert: MkcertSource): Promise<string> {
 	try {
 		return await mkcert.download();
@@ -73,17 +60,8 @@ export interface SyncCertificateResult {
 
 /**
  * Ensure the proxy certificate covers every hostname in the registry, plus any
- * in `include` that this run is about to register.
- *
- * Held under a lock on the certificate itself. Two runs starting together would
- * otherwise both shell out to `mkcert` over the same two files while the daemon
- * polls them. The renewal check runs inside the lock, so the run that waits
- * finds the winner's certificate already sufficient and mints nothing.
- *
- * Downloads `mkcert` when a mint is due and none is installed, and throws
- * with an actionable message when even that fails. Most runs need no mint and
- * pay for no download. Callers on the `buncargo dev` path treat a failure as
- * "fall back to localhost:port", not as a fatal error.
+ * in `include` that this run is about to register. The renewal check runs under
+ * the certificate lock, so a run that waited out another's mint mints nothing.
  */
 export async function syncCertificateForRoutes(
 	mkcert: MkcertSource,
@@ -105,8 +83,6 @@ export async function syncCertificateForRoutes(
 	const sync = async (): Promise<SyncCertificateResult | undefined> => {
 		const routes = await loadHostRoutes();
 
-		// Remembered names as well as live routes, so a stopped project keeps
-		// its coverage (`cert-names.ts`).
 		const remembered = await rememberCertNames({
 			root: options.root,
 			names: include,

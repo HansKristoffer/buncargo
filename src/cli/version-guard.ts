@@ -1,10 +1,4 @@
-import {
-	existsSync,
-	realpathSync,
-	type Stats,
-	statSync,
-	writeSync,
-} from "node:fs";
+import { existsSync, realpathSync, statSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
 import {
@@ -24,18 +18,9 @@ import { buncargoPackage, findBuncargoPackage } from "../core/version";
 import { CliError } from "./errors";
 import { readInstallStamp, stampMatchesLockfile } from "./install-stamp";
 
-// Run the project's own buncargo, never whichever one is on `PATH`.
-//
-// `bunx buncargo` in a checkout without `node_modules/.bin` falls through to a
-// global install, which may fail on new commands or silently skip what the
-// project's version does in `dev`. So the CLI looks for the project's install
-// first, the way module resolution would, and hands over to it when the
-// versions differ.
-//
-// Before that, a checkout whose `node_modules` is missing or older than its
-// lockfile installs itself (`checkout-install.ts`).
-//
-// It reads a few files and forks nothing.
+// Run the project's own buncargo, never whichever one is on `PATH`: `bunx
+// buncargo` without `node_modules/.bin` falls through to a global install. The
+// hand-over and install rules are in docs/internals/cli.md.
 
 type VersionGuard =
 	| { kind: "run" }
@@ -71,39 +56,27 @@ export interface InstallNeed {
 	reason: string;
 }
 
-function statOrUndefined(path: string): Stats | undefined {
-	try {
-		return statSync(path);
-	} catch {
-		return undefined;
-	}
-}
-
 /**
- * Whether the dependencies in `dir` (which holds a lockfile) predate it: the
- * lockfile's hash against the one buncargo last installed from.
- *
- * Without that stamp, the `node_modules` directory's own time stands in: a
- * checkout installed by hand is not reinstalled until the lockfile changes
- * after it. Stats only, unless a stamp exists to compare the lockfile against.
+ * Whether the dependencies in `dir` (which holds a lockfile) predate it, by the
+ * hash buncargo last installed from. Without that stamp (an install by hand),
+ * by the `node_modules` directory's own time.
  */
 export function installNeed(
 	dir: string,
-	options: {
-		checkStale?: boolean;
-		lockfile?: { path: string; name: string };
-	} = {},
+	checkStale = true,
 ): InstallNeed | undefined {
-	const found = options.lockfile ?? findLockfile(dir);
-	const lock = found ? statOrUndefined(found.path) : undefined;
-	if (!found || !lock) return undefined;
+	const found = findLockfile(dir);
+	const lock = found && statSync(found.path, { throwIfNoEntry: false });
+	if (!lock) return undefined;
 
-	const modules = statOrUndefined(join(dir, "node_modules"));
+	const modules = statSync(join(dir, "node_modules"), {
+		throwIfNoEntry: false,
+	});
 	if (!modules) {
 		return { dir, missing: true, reason: "node_modules is missing" };
 	}
 
-	if (options.checkStale === false) return undefined;
+	if (!checkStale) return undefined;
 
 	const stamp = readInstallStamp(dir);
 	const stale =
@@ -120,11 +93,9 @@ export function installNeed(
 }
 
 /**
- * The commands that run the project's own code, so stale dependencies give
- * them phantom errors. Everything else (`stop`, `status`, `logs`, BuncargoBar's
- * buttons) never reinstalls under a running run, and never fails on an
- * install it did not need. Not `predeploy`: a deploy image's install layer
- * comes from a cache older than its lockfile, and a deploy installs nothing.
+ * The commands that run the project's own code, which stale dependencies break.
+ * Not `predeploy`: a deploy image's install layer comes from a cache older than
+ * its lockfile, and a deploy installs nothing.
  */
 const PROJECT_COMMANDS = new Set([
 	"dev",
@@ -151,12 +122,9 @@ export function refreshesStaleInstall(args: readonly string[]): boolean {
 }
 
 /**
- * The install a buncargo project needs before `args` runs: from `cwd` up to
- * the repository root, the first directory with a lockfile, when a
- * `package.json` on the way lists buncargo. Anything else is not buncargo's to
- * install. Missing dependencies install for every command, since no command
- * of the project's buncargo runs without them; stale ones only for
- * {@link refreshesStaleInstall}.
+ * The install a buncargo project needs before `args` runs, in the first
+ * directory with a lockfile from `cwd` up. Missing dependencies install for
+ * every command, stale ones only for {@link refreshesStaleInstall}.
  */
 export function decideInstall(
 	cwd: string,
@@ -173,9 +141,8 @@ export function decideInstall(
 			declared = true;
 		}
 
-		const lockfile = project ? findLockfile(dir) : undefined;
-		if (lockfile) {
-			return declared ? installNeed(dir, { checkStale, lockfile }) : undefined;
+		if (project && findLockfile(dir)) {
+			return declared ? installNeed(dir, checkStale) : undefined;
 		}
 
 		if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return undefined;
@@ -240,9 +207,8 @@ export function decideVersionGuard(
 }
 
 /**
- * The error for a project buncargo that is not installed, with the install
- * command of the package manager that installs it: the workspace root's,
- * not a sub-package's.
+ * The error for a project buncargo that is not installed, with the workspace
+ * root's install command, not a sub-package's.
  */
 export function notInstalledError(
 	notInstalled: Extract<VersionGuard, { kind: "not-installed" }>,
@@ -266,12 +232,7 @@ export function notInstalledError(
 /**
  * Install a checkout that needs it, then hand over to the project's buncargo,
  * or stop when it is listed but not installed. Returns when this CLI is the
- * one to run.
- *
- * A CLI run from a source checkout (`bun src/cli/bin.ts`) is never
- * replaced: that is someone testing the source on purpose. Neither installs:
- * a hand-over already ran this, and an install's own postinstall must not
- * start a second one.
+ * one to run, as a CLI run from source or already handed over always is.
  */
 export async function guardVersion(fromSource: boolean): Promise<void> {
 	const handedOver = reexecedFrom();
@@ -305,9 +266,7 @@ export async function guardVersion(fromSource: boolean): Promise<void> {
 	const cwd = process.cwd();
 	let decision = decideVersionGuard(cwd, running);
 
-	// Installed, but without buncargo (removed, or added to the lockfile since):
-	// before a command that runs the project, install with the project's
-	// package manager and hand over as below. `stop` and `status` never install.
+	// Installed, but without buncargo: removed, or added to the lockfile since.
 	const missing = decision.kind === "not-installed" ? decision : undefined;
 	const installsMissing =
 		!isInstallingCheckout() &&

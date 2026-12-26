@@ -282,7 +282,7 @@ describe("createRunLimiter", () => {
 		const result = await pass();
 		expect(state.stopped).toEqual(["s1"]);
 		expect(result.stopped).toEqual([
-			"Stopped demo's detached run (/repo, pid 4242): its checkout /repo has been deleted for 10m",
+			"Stopped demo's detached run (/repo, pid 4242): its checkout /repo has been deleted for 10m 0s",
 		]);
 		expect(state.records).toMatchObject([
 			{ sessionId: "s1", root: "/repo", reason: "checkout deleted" },

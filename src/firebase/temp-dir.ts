@@ -20,30 +20,23 @@ import { workspaceId } from "../core/workspace-identity";
 const MAX_UNIX_SOCKET_BYTES = 103;
 const FUNCTIONS_SOCKET_RESERVE = `/fire_emu_${"0".repeat(16)}.sock`.length;
 
-/**
- * The suite's temp dir, one per checkout (see `appEnv`). Short, under the
- * system's: the Functions emulator puts a Unix socket here, and a socket path
- * past 103 bytes (macOS) is cut off, which a deep worktree's root or a long
- * sandbox `TMPDIR` would do. Falls back to `/tmp` when `tmpdir()` leaves no
- * room for the socket name.
- */
-export function emulatorTmpDir(root: string): string {
-	const folder = emulatorTmpFolder(root);
-	// Where `gc` looks instead of the system's folders, when that is moved
-	// (the test preload): the integration's folders go there too.
-	const [parent, fallbackParent] = tempParentsOverride() ?? [tmpdir(), "/tmp"];
-	const preferred = join(parent ?? tmpdir(), folder);
-	const preferredBytes =
-		Buffer.byteLength(preferred) + FUNCTIONS_SOCKET_RESERVE;
-	if (preferredBytes <= MAX_UNIX_SOCKET_BYTES || process.platform === "win32") {
-		return preferred;
-	}
-	return join(fallbackParent ?? "/tmp", folder);
+/** The suite's folder under the preferred temp parent, and under the fallback. */
+function tempFolders(root: string): [preferred: string, fallback: string] {
+	const [parent = tmpdir(), fallbackParent = "/tmp"] =
+		tempParentsOverride() ?? [];
+	const folder = `bcfb-${workspaceId(root).slice(0, 8)}`;
+	return [join(parent, folder), join(fallbackParent, folder)];
 }
 
-/** The name of the suite's temp dir (see {@link emulatorTmpDir}). */
-function emulatorTmpFolder(root: string): string {
-	return `bcfb-${workspaceId(root).slice(0, 8)}`;
+/**
+ * The suite's temp dir, one per checkout. Under the system's rather than the
+ * checkout, whose path may be too deep for the emulator's Unix socket; `/tmp`
+ * when a long `TMPDIR` leaves no room for it either.
+ */
+export function emulatorTmpDir(root: string): string {
+	const [preferred, fallback] = tempFolders(root);
+	const bytes = Buffer.byteLength(preferred) + FUNCTIONS_SOCKET_RESERVE;
+	return bytes <= MAX_UNIX_SOCKET_BYTES ? preferred : fallback;
 }
 
 /**
@@ -52,13 +45,7 @@ function emulatorTmpFolder(root: string): string {
  * `TMPDIR` under a hidden folder.
  */
 export function projectLinkDirs(root: string): string[] {
-	// None on Windows: a symlink needs Developer Mode there, and the command
-	// reads the link's path as a POSIX `"$VAR"`, which cmd.exe never expands.
-	if (process.platform === "win32") return [];
-	const preferred = emulatorTmpDir(root);
-	const parent = tempParentsOverride()?.[1];
-	const fallback = join(parent ?? "/tmp", emulatorTmpFolder(root));
-	return preferred === fallback ? [preferred] : [preferred, fallback];
+	return [...new Set([emulatorTmpDir(root), tempFolders(root)[1]])];
 }
 
 /** The pid a hub locator names; firebase-tools 13 and 14 write none. */

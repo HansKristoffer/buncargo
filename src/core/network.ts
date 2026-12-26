@@ -1,7 +1,12 @@
 import { networkInterfaces } from "node:os";
-import { anySignal, exponentialBackoff } from "hanzio";
+import { anySignal } from "hanzio";
 import type { ResolvedApp } from "../types";
-import { abortableSleep, remainingTime, withDeadline } from "./deadline";
+import {
+	exponentialBackoff,
+	pollUntil,
+	remainingTime,
+	withDeadline,
+} from "./deadline";
 import { appDialAuthority } from "./ports";
 import { localIpOverride } from "./runtime-flags";
 import { recordStartupMetric } from "./startup-metrics";
@@ -41,7 +46,7 @@ export function getLocalIp(): string {
 export interface WaitForServerOptions {
 	/** Timeout in milliseconds */
 	timeout?: number;
-	/** Fixed polling interval in milliseconds. By default {@link healthRetryDelayMs}. */
+	/** Fixed polling interval in milliseconds. By default 20, 40, 80, then 100. */
 	interval?: number;
 	/** Cancel readiness and outstanding probes. */
 	signal?: AbortSignal;
@@ -51,14 +56,8 @@ export interface WaitForServerOptions {
 	verbose?: boolean;
 }
 
-/**
- * How long a health probe waits before retry `attempt` (1-based): 20, 40, 80,
- * then every 100 ms. The probe is one loopback request, so a short cap is
- * cheap, and the cap is the most a ready app waits to be seen as ready.
- */
-export function healthRetryDelayMs(attempt: number): number {
-	return exponentialBackoff(attempt, { baseMs: 20, maxMs: 100, jitter: false });
-}
+/** Capped low: the cap is the most a ready app waits to be seen as ready. */
+export const HEALTH_BACKOFF = exponentialBackoff({ initialMs: 20, maxMs: 100 });
 
 /**
  * Wait for an HTTP server to respond.
@@ -69,7 +68,7 @@ export async function waitForServer(
 ): Promise<void> {
 	const {
 		timeout = 30000,
-		interval,
+		interval = HEALTH_BACKOFF,
 		verbose = false,
 		signal,
 		strict = false,
@@ -77,13 +76,12 @@ export async function waitForServer(
 	const deadline = performance.now() + timeout;
 
 	let attempts = 0;
-	while (remainingTime(deadline) > 0) {
-		signal?.throwIfAborted();
+	const probe = async (): Promise<boolean> => {
 		if (attempts > 0) recordStartupMetric("healthRetries");
 		attempts++;
 
 		try {
-			const ready = await withDeadline(
+			return await withDeadline(
 				async (probeSignal) => {
 					const response = await fetch(url, { signal: probeSignal });
 					const healthy = response.ok || (!strict && response.status === 404);
@@ -93,28 +91,28 @@ export async function waitForServer(
 				Math.min(5000, remainingTime(deadline)),
 				signal,
 			);
-
-			if (ready) {
-				if (verbose && attempts >= 5) {
-					console.log(
-						formatDone(`${formatUrl(url)} ready after ${attempts} attempts`),
-					);
-				}
-				return;
-			}
 		} catch {
 			// A refused or timed-out probe is retried until the deadline; a cancelled wait is not.
 			signal?.throwIfAborted();
+			return false;
 		}
+	};
 
-		const retryDelay = interval ?? healthRetryDelayMs(attempts);
-		await abortableSleep(Math.min(retryDelay, remainingTime(deadline)), signal);
+	const ready = await pollUntil(probe, {
+		timeoutMs: timeout,
+		intervalMs: interval,
+		signal,
+	});
+	if (!ready) {
+		throw new Error(
+			`Server at ${url} did not respond within ${timeout}ms after ${attempts} attempts`,
+		);
 	}
-
-	signal?.throwIfAborted();
-	throw new Error(
-		`Server at ${url} did not respond within ${timeout}ms after ${attempts} attempts`,
-	);
+	if (verbose && attempts >= 5) {
+		console.log(
+			formatDone(`${formatUrl(url)} ready after ${attempts} attempts`),
+		);
+	}
 }
 
 export async function waitForDevServers(

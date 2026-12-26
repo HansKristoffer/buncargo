@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveApps, resolveServices } from "../../../config/resolve";
 import { ROUTES_FILENAME } from "../../../core/hosts/paths";
-import { buildRunEntry } from "../../../core/run-registry";
+import { ownRunEntry } from "../../../core/run-registry.testing";
 import type { RunEntry } from "../../../core/run-registry-read";
 import {
 	type EnvOverrides,
@@ -588,12 +588,11 @@ it("supports --fast --json skipping docker calls, reports portMode/loopbackUrls/
 				version: 2,
 				runs: [
 					{
-						...buildRunEntry({
+						...ownRunEntry({
 							sessionId: "fast-s1",
 							projectPrefix: "faststatus",
 							projectName: "faststatus",
 							root: dir,
-							isWorktree: false,
 						}),
 						services: [],
 						apps: [

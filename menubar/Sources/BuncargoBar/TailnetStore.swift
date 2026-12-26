@@ -139,11 +139,8 @@ final class TailnetStore: ObservableObject {
     /// less often rather than every refresh.
     private var retryAfter: [String: Date] = [:]
 
-    init(deps: TailnetDependencies = TailnetDependencies(), startTimer: Bool = true) {
+    init(deps: TailnetDependencies = TailnetDependencies()) {
         self.deps = deps
-        if startTimer {
-            setPolling(true)
-        }
     }
 
     func setPolling(_ active: Bool) {
@@ -158,12 +155,6 @@ final class TailnetStore: ObservableObject {
             timer?.invalidate()
             timer = nil
         }
-    }
-
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-        task?.cancel()
     }
 
     func refresh(force: Bool = false) {

@@ -7,8 +7,9 @@ import {
 	CONFIG_PATH_ENV,
 	cliName,
 	detachedRunMode,
+	interpolateCliName,
 } from "../core/runtime-flags";
-import { findCheckoutRoot } from "../loader/find-config-file";
+import { resolveConfigLocation } from "../loader/find-config-file";
 import { runCommand } from "./command-spec";
 import {
 	hasCommand,
@@ -60,10 +61,8 @@ async function dispatch(args: readonly string[]): Promise<number> {
 		if (code !== undefined) return code;
 	}
 
-	const bin = cliName();
-	const helpCommand = bin === "buncargo" ? "bunx buncargo help" : `${bin} help`;
 	log.fail(`Unknown command: ${first}`, [
-		`Run "${helpCommand}" for available commands.`,
+		interpolateCliName('Run "bunx buncargo help" for available commands.'),
 	]);
 }
 
@@ -83,12 +82,12 @@ async function main(): Promise<void> {
 		await guardVersion(basename(dirname(import.meta.dirname)) === "src");
 	}
 
-	const extracted = extractConfigFlag(process.argv.slice(2), {
-		isBuiltInCommand: hasCommand,
-	});
-	if (extracted.error) log.fail(extracted.error);
-	if (extracted.configPath !== undefined && !extracted.asksForHelp) {
-		const resolvedConfig = resolve(process.cwd(), extracted.configPath);
+	const { args, configPath } = extractConfigFlag(
+		process.argv.slice(2),
+		hasCommand,
+	);
+	if (configPath !== undefined) {
+		const resolvedConfig = resolve(process.cwd(), configPath);
 		if (!existsSync(resolvedConfig)) {
 			log.fail(`Config file not found (--config): ${resolvedConfig}`);
 		}
@@ -97,7 +96,6 @@ async function main(): Promise<void> {
 		process.env[CONFIG_PATH_ENV] = resolvedConfig;
 	}
 
-	const args = extracted.args;
 	const first = args[0];
 
 	// A command in a checkout is the checkout in use: a detached run's idle
@@ -111,7 +109,7 @@ async function main(): Promise<void> {
 	let root: string | undefined;
 	if (usesCheckout) {
 		try {
-			root = findCheckoutRoot(process.cwd());
+			root = resolveConfigLocation(process.cwd())?.root;
 		} catch {
 			// A missing BUNCARGO_CONFIG is reported by the command itself; `--help` still prints.
 		}

@@ -7,15 +7,27 @@ import {
 	checkProcessIdentityAsync,
 	matchesProcessIdentityAsync,
 	processIdentityMatcherAsync,
-	readProcessIdentities,
 	readProcessIdentitiesAsync,
 	readProcessIdentity,
 } from "./process-identity";
-import { createProcessIdentityCache } from "./process-identity-sync";
+import {
+	createProcessIdentityCache,
+	readProcessIdentities,
+} from "./process-identity-sync";
 import { shellQuote } from "./shell-quote";
 import { envWith, fakeBinary, useTempDirs } from "./test-env.testing";
 
 const tempDir = useTempDirs();
+
+/** The pid of a process that ran and exited. */
+async function exitedPid(): Promise<number> {
+	const child = Bun.spawn([process.execPath, "--eval", ""], {
+		stdout: "ignore",
+		stderr: "ignore",
+	});
+	await child.exited;
+	return child.pid;
+}
 
 describe("asynchronous identity inspection", () => {
 	it.skipIf(process.platform === "linux")(
@@ -37,7 +49,7 @@ describe("asynchronous identity inspection", () => {
 			const identities = await readProcessIdentitiesAsync([process.pid,99999999]);
 			process.env.EMPTY_PS = "1";
 			const matches = await processIdentityMatcherAsync([{pid:process.pid,processIdentity:"v2:unreadable"}]);
-			console.log(JSON.stringify({hasSelf:identities.has(process.pid),hasMissing:identities.has(99999999),alive:matches(process.pid,"v2:unreadable"),strict:await matchesProcessIdentityAsync(process.pid,"v2:unreadable")}));
+			console.log(JSON.stringify({hasSelf:identities.has(process.pid),hasMissing:identities.has(99999999),alive:matches({pid:process.pid,processIdentity:"v2:unreadable"}),strict:await matchesProcessIdentityAsync(process.pid,"v2:unreadable")}));
 		`;
 			const child = Bun.spawn([process.execPath, "--eval", harness], {
 				stdout: "pipe",
@@ -62,15 +74,11 @@ describe("asynchronous identity inspection", () => {
 		},
 	);
 	it("shares identity format and strict/liveness policy with synchronous readers", async () => {
-		const child = Bun.spawn([process.execPath, "--eval", ""], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		await child.exited;
+		const exited = await exitedPid();
 		const identities = await readProcessIdentitiesAsync([
 			process.pid,
 			process.pid,
-			child.pid,
+			exited,
 			0,
 			1,
 			-1,
@@ -84,11 +92,17 @@ describe("asynchronous identity inspection", () => {
 		);
 		const matches = await processIdentityMatcherAsync([
 			{ pid: process.pid },
-			{ pid: child.pid },
+			{ pid: exited },
 		]);
-		expect(matches(process.pid, identity)).toBe(true);
-		expect(matches(process.pid, "v2:another-process")).toBe(false);
-		expect(matches(child.pid)).toBe(false);
+		const owner = (processIdentity?: string) => ({
+			pid: process.pid,
+			processIdentity,
+		});
+		expect(matches(owner(identity))).toBe(true);
+		expect(matches(owner("v2:another-process"))).toBe(false);
+		// No recorded identity means "cannot compare", which must stay alive.
+		expect(matches(owner())).toBe(true);
+		expect(matches({ pid: exited })).toBe(false);
 	});
 
 	it("honors cancellation even for an empty request", async () => {
@@ -150,27 +164,18 @@ describe("asynchronous identity inspection", () => {
 });
 
 describe("readProcessIdentities", () => {
-	it("agrees with the single-pid form, so either may verify the other's record", () => {
-		const batched = readProcessIdentities([process.pid]);
-		expect(batched.get(process.pid)).toBe(readProcessIdentity(process.pid));
-		expect(batched.get(process.pid)).toBeString();
-	});
-
 	it("answers for several pids at once, including this process and its parent", () => {
 		const pids = [process.pid, process.ppid].filter((pid) => pid > 1);
 		const identities = readProcessIdentities(pids);
 		for (const pid of pids) expect(identities.get(pid)).toBeString();
 	});
 
-	it("omits pids that are not running, rather than inventing an identity", async () => {
-		const child = Bun.spawn([process.execPath, "--eval", ""], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		const pid = child.pid;
-		await child.exited;
-		expect(readProcessIdentities([pid]).has(pid)).toBe(false);
-		expect(readProcessIdentity(pid)).toBeUndefined();
+	// `ps` may exit non-zero over the missing pid; it still printed the live one.
+	it("reads the live pid from a batch that also asks about an exited one, which it omits", async () => {
+		const exited = await exitedPid();
+		const identities = readProcessIdentities([process.pid, exited]);
+		expect(identities.get(process.pid)).toBeString();
+		expect(identities.has(exited)).toBe(false);
 	});
 
 	it("ignores pids no process can have and an empty request", () => {
@@ -179,39 +184,9 @@ describe("readProcessIdentities", () => {
 	});
 });
 
-describe("processIdentityMatcherAsync", () => {
-	it("accepts a live pid with its own identity and rejects a mismatched one", async () => {
-		const identity = readProcessIdentity(process.pid);
-		const matches = await processIdentityMatcherAsync([
-			{ pid: process.pid, processIdentity: identity },
-		]);
-		expect(matches(process.pid, identity)).toBe(true);
-		expect(matches(process.pid, "v2:not-this-process")).toBe(false);
-		// No recorded identity means "cannot compare", which must stay alive.
-		expect(matches(process.pid, undefined)).toBe(true);
-	});
-
-	it("rejects a pid that has exited", async () => {
-		const child = Bun.spawn([process.execPath, "--eval", ""], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		const pid = child.pid;
-		await child.exited;
-		expect((await processIdentityMatcherAsync([{ pid }]))(pid, undefined)).toBe(
-			false,
-		);
-	});
-});
-
 describe("checkProcessIdentitiesAsync", () => {
 	it("checks a list in its order, telling a gone process from a reused pid", async () => {
-		const child = Bun.spawn([process.execPath, "--eval", ""], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		const gone = child.pid;
-		await child.exited;
+		const gone = await exitedPid();
 		const identity = readProcessIdentity(process.pid);
 		expect(
 			await checkProcessIdentitiesAsync([
@@ -233,34 +208,15 @@ describe("liveness over a list that contains a bad pid", () => {
 
 	it("still reads the live process's identity", async () => {
 		const identity = readProcessIdentity(process.pid);
-		const matches = await processIdentityMatcherAsync([
-			{ pid: NOT_A_PID, processIdentity: "gone" },
-			{ pid: process.pid, processIdentity: identity },
-		]);
-		expect(matches(process.pid, identity)).toBe(true);
-		expect(matches(NOT_A_PID, "gone")).toBe(false);
-	});
-
-	it("reads the live pid from a batch that also asks about a finished one", async () => {
-		const child = Bun.spawn([process.execPath, "--eval", ""], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		const finished = child.pid;
-		await child.exited;
-		// `ps` may exit non-zero over the missing pid; it still printed the
-		// live one, and that is what has to come back.
-		const identities = readProcessIdentities([process.pid, finished]);
-		expect(identities.get(process.pid)).toBe(readProcessIdentity(process.pid));
-		expect(identities.has(finished)).toBe(false);
+		const bad = { pid: NOT_A_PID, processIdentity: "gone" };
+		const live = { pid: process.pid, processIdentity: identity };
+		const matches = await processIdentityMatcherAsync([bad, live]);
+		expect(matches(live)).toBe(true);
+		expect(matches(bad)).toBe(false);
 	});
 });
 
 describe("identity across environments", () => {
-	// Recorded by one process and checked by another: a run and the watchdog,
-	// a run and the menu bar's `stop`. `ps` formats the start time in the
-	// caller's locale and time zone, so the two used to disagree about a live
-	// process and the watchdog read it as dead.
 	it("is the same whatever locale and time zone the reader runs in", () => {
 		const script = `import { readProcessIdentity } from ${JSON.stringify(
 			`${import.meta.dir}/process-identity.ts`,
@@ -279,8 +235,6 @@ describe("identity across environments", () => {
 });
 
 describe("createProcessIdentityCache", () => {
-	// getEnvVar runs inside users' vite and next configs, several times per
-	// load and on every reload; on macOS each identity read is a `ps`.
 	it("reads a live pid once, and again only after it was seen dead", () => {
 		const reads: number[][] = [];
 		const alive = new Set([101, 202]);

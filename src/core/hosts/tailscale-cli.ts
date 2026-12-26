@@ -6,7 +6,12 @@
  */
 
 import { existsSync } from "node:fs";
-import { getErrorMessage, promiseTimeout } from "hanzio";
+import {
+	getErrorMessage,
+	isRecord,
+	promiseTimeout,
+	safeJsonParse,
+} from "hanzio";
 import type { ExecResult } from "../../types";
 import { execAsync } from "../process/exec";
 import { lookupOnPath } from "../tool-binary";
@@ -312,13 +317,9 @@ export function describeServePermission(
 		};
 	}
 
-	let operator: unknown;
-	try {
-		operator = (JSON.parse(result.stdout) as { OperatorUser?: unknown })
-			.OperatorUser;
-	} catch {
-		operator = undefined;
-	}
+	const prefs = safeJsonParse(result.stdout);
+	const operator =
+		prefs.ok && isRecord(prefs.data) ? prefs.data.OperatorUser : undefined;
 
 	if (result.exitCode !== 0 || operator === undefined) {
 		return {

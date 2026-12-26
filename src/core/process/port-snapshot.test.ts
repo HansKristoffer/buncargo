@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { freePorts, until } from "../test-env.testing";
-import { collectProcessTree, createPortOwnerSnapshotAsync } from "./port-owner";
+import { createPortOwnerSnapshotAsync } from "./port-owner";
 import {
 	parseProcNetTcp,
 	readLinuxListeningInodes,
@@ -12,6 +12,7 @@ import {
 	readProcessCwdsAsync,
 	resolveLinuxInodeOwners,
 } from "./port-snapshot";
+import { collectProcessTree } from "./signal-tree";
 
 describe("parseProcNetTcp", () => {
 	const sample = [
@@ -52,8 +53,6 @@ describe("parseProcNetTcp", () => {
 describe("port-snapshot live introspection", () => {
 	it("finds a real listening socket and resolves its pid, command and cwd", async () => {
 		const [port] = freePorts(1);
-		if (!port) throw new Error("expected free port");
-
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port,
@@ -120,8 +119,6 @@ describe("port-snapshot live introspection", () => {
 
 	it("still resolves a busy port outside cwdPorts when ports is left open", async () => {
 		const [hintPort, probePort] = freePorts(2);
-		if (!hintPort || !probePort) throw new Error("expected free ports");
-
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: probePort,
@@ -188,7 +185,7 @@ describe("port-snapshot live introspection", () => {
 				}
 
 				const sockets = readLinuxListeningInodes([port]);
-				if (!sockets) return;
+				if (!sockets) throw new Error("/proc/net/tcp is unreadable");
 				const holders = resolveLinuxInodeOwners(sockets, pids.slice(1));
 				expect(new Set(holders.pidsByPort.get(port))).toEqual(new Set(pids));
 			} finally {

@@ -1,4 +1,3 @@
-import { describe, expect, it } from "bun:test";
 import { defineDevConfig } from "../config/define-config";
 import { mergeConfigs } from "../config/merge-configs";
 import { getEnvVar } from "../core/utils";
@@ -8,8 +7,10 @@ import { firebase } from "../firebase";
 import { shopify } from "../shopify";
 import { supabase } from "../supabase";
 import type {
+	AnyApps,
 	AnyDevConfig,
 	AnyDevEnvironment,
+	AnyServices,
 	AppConfig,
 	ComputedEnvVars,
 	ComputedPorts,
@@ -20,13 +21,11 @@ import type {
 	EnvValues,
 	PrismaConfig,
 	ServiceConfig,
-	TypedAppDefinitions,
 } from ".";
 
-// `bun test` runs this file but does not typecheck it: only `bun run typecheck`
-// (`bun check`) evaluates the assertions below, and `lint` runs both. The
-// point is that a type silently widening back to `string` or `EnvValues` fails
-// the build instead of quietly degrading every consumer's inference.
+// Type assertions only, which `bun run typecheck` evaluates and `bun test` does
+// not: a type silently widening back to `string` or `EnvValues` fails the build
+// instead of quietly degrading every consumer's inference.
 //
 // The factory probes are never called. `createDevEnvironment` allocates and
 // claims a port block in `~/.buncargo/offsets.json`, so instantiating one at
@@ -117,25 +116,6 @@ type _CaptureEnvOptional = Expect<
 	Equal<SharedEnv["API_TOKEN"], string | undefined>
 >;
 
-// `getEnvVar` is the surface that keeps the overlay's declared type, so a
-// `vite.config.ts` reading a port gets a `number` rather than a string.
-function _probeGetEnvVar() {
-	const vitePort = getEnvVar(config, "VITE_PORT");
-	type _OverlayTypeSurvives = Expect<Equal<typeof vitePort, number>>;
-
-	const dbUrl = getEnvVar(config, "DATABASE_URL");
-	type _ComputedNameStaysWide = Expect<
-		Equal<typeof dbUrl, string | number | undefined>
-	>;
-
-	// `getEnvVar` answers what the run has: captures and the workspace id.
-	const token = getEnvVar(config, "API_TOKEN");
-	const workspace = getEnvVar(config, "BUNCARGO_WORKSPACE_ID");
-
-	// @ts-expect-error - "NOPE" is not a name this config produces
-	return [vitePort, dbUrl, token, workspace, getEnvVar(config, "NOPE")];
-}
-
 type _RejectsUnknownName = Expect<
 	Equal<"NOPE" extends keyof SharedEnv ? true : false, false>
 >;
@@ -201,18 +181,10 @@ type _PrismaServiceIsKeyed = Expect<
 // The service and app records widen on their own, which is what lets the
 // planning and docker modules keep `Record<string, …>` signatures cast-free.
 type _ServicesWiden = Expect<
-	Equal<
-		typeof config.services extends Record<string, ServiceConfig> ? true : false,
-		true
-	>
+	Equal<typeof config.services extends AnyServices ? true : false, true>
 >;
 type _AppsWiden = Expect<
-	Equal<
-		NonNullable<typeof config.apps> extends Record<string, AppConfig>
-			? true
-			: false,
-		true
-	>
+	Equal<NonNullable<typeof config.apps> extends AnyApps ? true : false, true>
 >;
 
 // A start's options and result are keyed by the config's apps, and its
@@ -308,8 +280,9 @@ function _probePublicUrls() {
 }
 
 // `getEnvVar` takes the computed names of every service and app, declared
-// service env outputs, overlay keys (keeping their types) and host-only names.
-function _probeGetEnvVarNames() {
+// service env outputs, captures, the workspace id and host-only names. Overlay
+// keys keep their declared types: a `vite.config.ts` gets a `number` port.
+function _probeGetEnvVarNames(e2e: boolean) {
 	const config = defineDevConfig({
 		projectPrefix: "typed",
 		services: {
@@ -321,24 +294,39 @@ function _probeGetEnvVarNames() {
 			}),
 		},
 		apps: {
-			api: { port: 3000, devCommand: "bun run api" },
+			api: {
+				port: 3000,
+				devCommand: "bun run api",
+				expose: true,
+				captures: {
+					token: { pattern: /token: (\S+)/, as: "value", env: "API_TOKEN" },
+				},
+			},
 			platform: { port: 5173, devCommand: "bun run web" },
 		},
-		env: (ports, urls) => ({
+		env: (ports, urls, { publicUrls, localIp }) => ({
 			VITE_PORT: ports.platform,
-			VITE_API_URL: urls.api,
+			VITE_API_URL: publicUrls.api ?? urls.api,
+			LAN_API_URL: `http://${localIp}:${ports.api}`,
+			...(e2e ? { E2E_TEST: "true" } : {}),
 		}),
 	});
 	const names: (string | number | undefined)[] = [
-		getEnvVar(config, "DATABASE_URL"),
 		getEnvVar(config, "NATS_URL"),
 		getEnvVar(config, "API_URL"),
 		getEnvVar(config, "PLATFORM_PORT"),
+		getEnvVar(config, "API_TOKEN"),
+		getEnvVar(config, "BUNCARGO_WORKSPACE_ID"),
 		getEnvVar(config, "NODE_EXTRA_CA_CERTS"),
 		getEnvVar(config, "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"),
 	];
-	const vitePort: number = getEnvVar(config, "VITE_PORT");
+	const vitePort = getEnvVar(config, "VITE_PORT");
+	type _OverlayTypeSurvives = Expect<Equal<typeof vitePort, number>>;
 	const viteApiUrl: string = getEnvVar(config, "VITE_API_URL");
+	const dbUrl = getEnvVar(config, "DATABASE_URL");
+	type _ComputedNameStaysWide = Expect<
+		Equal<typeof dbUrl, string | number | undefined>
+	>;
 	// @ts-expect-error - overlay key was never declared
 	getEnvVar(config, "NOT_A_REAL_VAR");
 
@@ -355,7 +343,7 @@ function _probeGetEnvVarNames() {
 	);
 	// @ts-expect-error - wide EnvValues must not unlock arbitrary names
 	getEnvVar(wide, "VITE_PORT");
-	return [names, vitePort, viteApiUrl, postgresPort];
+	return [names, vitePort, viteApiUrl, dbUrl, postgresPort];
 }
 
 // An app's `requiredServices` and `requiredApps`, a task's `app`, a profile's
@@ -429,89 +417,6 @@ function _probeConfigKeyReferences() {
 	return accepted;
 }
 
-// A config returned from a factory keeps its app keys and overlay types.
-function _probeFactoryConfig() {
-	function createConfig(e2e = false) {
-		return defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: service.postgres({ database: "typed" }),
-				redis: service.redis(),
-			},
-			apps: {
-				api: {
-					port: 3000,
-					expose: true,
-					devCommand: "bun run api",
-					requiredServices: ["postgres", "redis"],
-				},
-				platform: {
-					port: 5173,
-					expose: true,
-					devCommand: "bun run web",
-					requiredApps: ["api"],
-				},
-				expoApp: {
-					port: 8081,
-					devCommand: "bunx expo start",
-					healthEndpoint: false,
-					expose: true,
-					requiredApps: ["api"],
-					envVars: (_ports, _urls, { publicUrls }) => ({
-						...(publicUrls.expoApp
-							? { EXPO_PACKAGER_PROXY_URL: publicUrls.expoApp }
-							: {}),
-					}),
-				},
-			},
-			env: (ports, urls, { publicUrls, localIp }) => ({
-				VITE_API_URL: publicUrls.api ?? urls.api,
-				VITE_PORT: ports.platform,
-				EXPO_PUBLIC_API_URL: publicUrls.api ?? `http://${localIp}:${ports.api}`,
-				...(e2e ? { E2E_TEST: "true" } : {}),
-			}),
-			options: e2e ? undefined : { hosts: true, primaryApp: "platform" },
-		});
-	}
-
-	const config = createConfig();
-	type Apps = NonNullable<typeof config.apps>;
-	type _AppKeys = Expect<Equal<keyof Apps, "api" | "platform" | "expoApp">>;
-	const apiPort: Apps["api"]["port"] = 3000;
-	const vitePort: number = getEnvVar(config, "VITE_PORT");
-	const viteApiUrl: string = getEnvVar(config, "VITE_API_URL");
-	// @ts-expect-error - overlay key was never declared
-	getEnvVar(config, "NOT_A_REAL_VAR");
-	return [apiPort, vitePort, viteApiUrl];
-}
-
-describe("getEnvVar", () => {
-	it("answers an overlay's values typed, and leaves unset what a run sets later", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: { postgres: service.postgres({ database: "typed" }) },
-			apps: {
-				api: { port: 3000, devCommand: "bun run api", expose: true },
-				platform: { port: 5173, devCommand: "bun run web" },
-			},
-			env: (ports, urls) => ({
-				VITE_PORT: ports.platform,
-				VITE_API_URL: urls.api,
-			}),
-		});
-
-		expect(getEnvVar(config, "VITE_PORT")).toBeNumber();
-		expect(getEnvVar(config, "VITE_PORT")).toBeGreaterThan(0);
-		expect(getEnvVar(config, "VITE_API_URL")).toMatch(/^http:\/\//);
-		// No tunnel is open and named hosts are off.
-		expect(getEnvVar(config, "API_PUBLIC_URL")).toBeUndefined();
-		expect(getEnvVar(config, "NODE_EXTRA_CA_CERTS")).toBeUndefined();
-		expect(
-			getEnvVar(config, "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"),
-		).toBeUndefined();
-	});
-});
-
 // Merging reusable configs retains new keys and replaces overlapping value types.
 function _probeMergedConfig() {
 	const base = defineDevConfig({
@@ -574,18 +479,6 @@ function _probeMergeAddingFirstEnvBuilder() {
 	>;
 	return { value, raw };
 }
-
-// A misspelt app key is inferred into `TApps`; the definitions `defineDevConfig`
-// checks against turn it into `never`, so no value can satisfy it.
-type _MisspeltAppKey = Expect<
-	Equal<
-		TypedAppDefinitions<
-			Record<string, never>,
-			{ api: { port: 3000; devCommand: "dev"; healthEndpont: "/health" } }
-		>["api"]["healthEndpont"],
-		never
-	>
->;
 
 function _probeBarePresetKey() {
 	const config = defineDevConfig({

@@ -1,5 +1,5 @@
 import { mapValues } from "hanzio";
-import type { ServiceConfig } from "../../types";
+import type { BuiltInServiceEnvVarMap, ServiceConfig } from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceCredentialOptions,
@@ -26,9 +26,9 @@ export type PostgresServiceOptions = PresetServiceCredentialOptions &
 		fast?: boolean;
 	};
 
-export type PostgresServiceConfig = ServiceConfig<{
-	DATABASE_URL: "url";
-}> & { port: number };
+export type PostgresServiceConfig = ServiceConfig<
+	BuiltInServiceEnvVarMap["postgres"]
+> & { port: number };
 
 /**
  * Postgres 18+ images declare `VOLUME /var/lib/postgresql` rather than
@@ -61,9 +61,6 @@ export const postgresDockerService = defineDockerService<
 	defaults: {
 		port: 5432,
 		healthCheck: "pg_isready",
-	},
-	env: {
-		DATABASE_URL: "url",
 	},
 	credentials: CREDENTIALS,
 	url: ({ host, port, credentials, urlParams }) => {

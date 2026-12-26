@@ -72,8 +72,6 @@ describe("parseArgs", () => {
 		});
 	});
 
-	// `dev --profile` ran the default profile, and `--profile --apps=x` read
-	// the next flag as the profile's name.
 	it("rejects a string flag without its value", () => {
 		for (const argv of [["--count"], ["--count="], ["--count", "--dry-run"]])
 			expect(problems(SPEC, argv)).toEqual([
@@ -81,8 +79,6 @@ describe("parseArgs", () => {
 			]);
 	});
 
-	// `status --jsno` printed prose and exited 0; `dev --detach=1` read as
-	// --detach, stayed in the background run's argv and detached forever.
 	it("reports every problem at once: unknown flags, values on booleans, bad and repeated values, extra arguments", () => {
 		expect(
 			problems(SPEC, [
@@ -111,7 +107,6 @@ describe("parseArgs", () => {
 		]);
 	});
 
-	// `doctor --help` ran the sweep and `dev -h` started the environment.
 	it("answers --help and -h before anything else", () => {
 		expect(parseArgs(SPEC, ["--nope", "-h"])).toEqual({ help: true });
 		expect(parseArgs(SPEC, ["--count", "--help"])).toEqual({ help: true });
@@ -169,11 +164,11 @@ describe("parseArgs", () => {
 		} as const satisfies CommandSpec;
 		expect(problems(runSpec, ["logins", "--json"])).toEqual([
 			"Unknown flag: --json",
-			"Pass task arguments after `--`: buncargo run logins -- --json",
+			"Pass command arguments after `--`: buncargo run logins -- --json",
 		]);
 		expect(problems(runSpec, ["--profile=lite", "logins", "--json"])).toEqual([
 			"Unknown flag: --json",
-			"Pass task arguments after `--`: buncargo run --profile=lite logins -- --json",
+			"Pass command arguments after `--`: buncargo run --profile=lite logins -- --json",
 		]);
 		expect(problems(SPEC, ["api", "web", "--format", "json"])).toEqual([
 			"Unknown flag: --format",

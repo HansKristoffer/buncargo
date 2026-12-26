@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempDirs } from "../core/test-env.testing";
+import { commitRepo, git, useTempDirs } from "../core/test-env.testing";
 import {
 	changedFilesSince,
 	selectChangedWorkspaces,
@@ -61,23 +61,14 @@ describe("selectChangedWorkspaces", () => {
 		}
 	});
 
-	it("prepares workspace paths once and keeps every job of the deepest match", () => {
+	it("keeps every job of the deepest match", () => {
 		const nested = "packages/utils/examples";
 		const paths = [".", ...checkable, nested, nested];
-		let reads = 0;
-		Object.defineProperty(paths, 0, {
-			get() {
-				reads++;
-				return ".";
-			},
-		});
-		const files = Array.from({ length: 100 }, (_, i) => `${nested}/${i}.ts`);
 
-		expect(select(files, paths)).toEqual({
+		expect(select([`${nested}/main.ts`], paths)).toEqual({
 			kind: "workspaces",
 			paths: [nested, nested],
 		});
-		expect(reads).toBeLessThan(files.length);
 		// A similarly named sibling belongs to the package and affects its importers.
 		expect(select([`${nested}-other/main.ts`], paths)).toEqual({
 			kind: "workspaces",
@@ -129,11 +120,6 @@ describe("selectChangedWorkspaces", () => {
 describe("changedFilesSince", () => {
 	const tempDir = useTempDirs();
 
-	function git(cwd: string, ...args: string[]) {
-		const result = Bun.spawnSync(["git", ...args], { cwd, stderr: "pipe" });
-		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-	}
-
 	function write(root: string, file: string, content = "x") {
 		mkdirSync(join(root, file, ".."), { recursive: true });
 		writeFileSync(join(root, file), content);
@@ -142,14 +128,10 @@ describe("changedFilesSince", () => {
 	/** A repository with one commit on main. */
 	function repository() {
 		const root = tempDir("buncargo-changed-");
-		git(root, "init", "-q", "-b", "main");
-		git(root, "config", "user.email", "test@example.com");
-		git(root, "config", "user.name", "test");
 		write(root, "apps/a/kept.ts");
 		write(root, "apps/a/removed.ts");
 		write(root, "apps/b/edited.ts");
-		git(root, "add", ".");
-		git(root, "commit", "-q", "-m", "base");
+		commitRepo(root);
 		return root;
 	}
 

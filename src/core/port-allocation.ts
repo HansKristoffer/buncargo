@@ -27,10 +27,8 @@ import { enclosingWorktreeName, type PortMap } from "./ports";
 import {
 	type CheckoutStacks,
 	classifyPortOccupant,
-	createPortOwnerSnapshot,
 	formatPortOwner,
 	type PortOwner,
-	withBindProbe,
 } from "./process";
 import {
 	cliName,
@@ -64,9 +62,9 @@ export const SLAB_PORT_MIN = 10_000;
 export const SLAB_STRIDE_BASE = 32;
 
 /**
- * Whether a stored claim was allocated in `"slab"` mode rather than `"offset"` mode.
- * Reads the persisted `claim.mode` when present, falling back to checking whether
- * `ports` contains `offset` (slab slot 0) for claims written before `mode` was stored.
+ * Whether a stored claim was allocated in `"slab"` mode. An older CLI rewriting
+ * the shared `offsets.json` drops `mode`; then `ports` holding `offset` (slab
+ * slot 0) tells.
  */
 export function isSlabClaim(
 	claim: Pick<OffsetClaim, "offset" | "ports" | "mode">,
@@ -170,13 +168,7 @@ export interface PortedApp {
 	extraPorts?: readonly number[];
 }
 
-/**
- * A config's base ports by name.
- *
- * Services contribute their `port` plus a `<name>Secondary` entry when they
- * declare a `secondaryPort`; apps contribute their `port`. This is the single
- * place the names are derived: shifted ports and slab slots take theirs.
- */
+/** A config's base ports by name: the one place the names (`<service>Secondary`) are derived. */
 export function buildPortMap(
 	services: Readonly<Record<string, PortedService>>,
 	apps: Readonly<Record<string, PortedApp>> | undefined,
@@ -222,14 +214,14 @@ function extraPortMap(
 export function allocatedExtraPorts(
 	apps: Readonly<Record<string, PortedApp>>,
 	ports: Readonly<Record<string, number>>,
-	portMode: PortAllocationMode = "offset",
+	portMode: PortAllocationMode,
 ): number[] {
 	return Object.values(extraPortMap(apps, ports, portMode));
 }
 
 /** The app or service an entry of the port map (or {@link extraPortMap}) belongs to. */
 function portOwnerName(key: string): string {
-	return key.split("#")[0] ?? key;
+	return key.split("#")[0];
 }
 
 /**
@@ -280,9 +272,8 @@ export interface PortPlanInput {
 	portMode?: PortAllocationMode;
 	/**
 	 * Ports outside the map that the block also holds (Tailscale Serve's HTTPS
-	 * ports): claimed with it and checked against other checkouts' claims, so
-	 * none lands on another block, but never probed, because the checkout's
-	 * own serve entry on one fails the bind probe like a stranger would.
+	 * ports): claimed, but never probed, because the checkout's own serve entry
+	 * fails the bind probe like a stranger's would.
 	 */
 	companionPorts?: (ports: Record<string, number>) => number[];
 }
@@ -294,21 +285,15 @@ export interface AllocatePortBlockInput extends PortPlanInput {
 	 * and writes nothing.
 	 */
 	claim: boolean;
-	/**
-	 * The claim should not outlive its run (a suffixed environment, any in
-	 * CI): recorded on it, so the sweep frees it once its run is gone, even
-	 * when the run was killed before its teardown released it.
-	 */
+	/** See {@link OffsetClaim.throwaway}. */
 	throwaway?: boolean;
 	/**
-	 * Backend the caller resolved, so this project's own containers are not
-	 * mistaken for foreign occupants. Without it every lookup asks Docker, and
-	 * under Apple the port looks held by the `container` forwarder process: that
-	 * reads as a conflict, shifts the offset by {@link PORT_OFFSET_STEP}, changes
-	 * the config hash and recreates the container on every run.
+	 * Backend the caller resolved. Without it every lookup asks Docker, and an
+	 * Apple container of this project reads as a foreign process: the offset
+	 * shifts and every run recreates the containers.
 	 */
 	runtime?: ContainerRuntimeAdapter;
-	getOwner?: (port: number) => PortOwner | null;
+	getOwner: (port: number) => PortOwner | null;
 	probeNames?: readonly string[];
 }
 
@@ -456,7 +441,7 @@ function overridePlan(layout: PortLayout, offset: number): PortPlan {
 	return layout.plan(offset, "env");
 }
 
-/** The claims that hold a block, without the asker's own (`key`). */
+/** The claims without the asker's own (`key`). */
 function otherClaims(
 	claims: Record<string, OffsetClaim>,
 	key: string,
@@ -466,11 +451,9 @@ function otherClaims(
 
 /**
  * The ports an environment uses, probing nothing and writing nothing: its own
- * claim's block, or the first block no claim holds.
- *
- * A read wants the ports this environment *uses*. Probing there reallocates
- * around the environment's own running services and answers with a port
- * nothing is listening on, so `getEnvVar` reads.
+ * claim's block, or the first block no claim holds. Probing here would
+ * reallocate around the environment's own running services and answer with a
+ * port nothing listens on.
  */
 export function readPortPlan(input: PortPlanInput): PortPlan {
 	const layout = portLayout(input);
@@ -495,10 +478,8 @@ export function readPortPlan(input: PortPlanInput): PortPlan {
 	}
 
 	const choice = chooseBlock(layout.search(), others, () => undefined);
-	// Every block is someone else's: answer where the hash puts it, and say
-	// it is not this checkout's. `status`, `env`, `url` and `ports` must work
-	// in exactly the state they are needed to get out of, and `ports pin`
-	// with them.
+	// Every block is someone else's: `status`, `env`, `url` and `ports` must
+	// still answer in exactly the state they are needed to get out of.
 	if (!("offset" in choice)) return layout.plan(layout.hashed, "unallocated");
 	return layout.plan(choice.offset, layout.provenance(choice.offset));
 }
@@ -516,8 +497,7 @@ function claimPlan(layout: PortLayout, offset: number): PortPlan {
 
 /**
  * The block a run takes: its own claim's, or the first free one from the
- * hash. Probes for processes on the ports, and with `claim` claims the block
- * under the claims lock, which it holds from reading the other claims to
+ * hash. With `claim` it holds the claims lock from reading the other claims to
  * writing its own: two runs starting together would otherwise pick the same.
  *
  * Throws {@link PortBlockExhaustedError} when a claiming run finds every
@@ -525,33 +505,18 @@ function claimPlan(layout: PortLayout, offset: number): PortPlan {
  */
 export function allocatePortBlock(input: AllocatePortBlockInput): PortPlan {
 	const layout = portLayout(input);
-	// One reading of the machine for every port this allocator may look at:
-	// probing per port costs an `lsof` and a `docker ps` each, on the first
-	// thing a dev run does. It is taken before the claims lock: a slow runtime
-	// would otherwise hold every other checkout's allocation past the lock's
-	// timeout. Which shifted blocks it may fall through to is not known yet, so
-	// only the hashed one is batched for the working-directory lookup.
-	const cwdPorts = Object.values(layout.at(layout.hashed));
-	const getOwner =
-		portOffsetOverride() !== undefined
-			? () => null
-			: (input.getOwner ??
-				withBindProbe(createPortOwnerSnapshot({ cwdPorts }).owner));
-	const allocate = () => allocateBlock(input, layout, getOwner);
+	const allocate = () => allocateBlock(input, layout);
 	return input.claim ? withOffsetClaimsLock(allocate) : allocate();
 }
 
 function allocateBlock(
 	input: AllocatePortBlockInput,
 	layout: PortLayout,
-	getOwner: (port: number) => PortOwner | null,
 ): PortPlan {
-	const { projectName, root, claim, probeNames } = input;
+	const { projectName, root, claim, probeNames, getOwner } = input;
 	const project = { root, projectName, runtime: input.runtime?.name };
 	const checkout = { root, projectPrefix: input.projectPrefix };
 
-	// Claims of checkouts that still exist. Under `claim`, read once strictly
-	// under the lock and reuse the map when writing the claim back.
 	const allClaims = readAllOffsetClaims({ strict: claim });
 	const existingClaims = existingCheckoutClaims(allClaims);
 	const refused = claim && sharedProjectNameRefusal(existingClaims, input);
@@ -692,11 +657,9 @@ function probedPorts(
 }
 
 /**
- * Why `root` may not claim under `projectName`, or undefined when it may:
- * another existing checkout's claim carries the name, so both would run one
- * stack, sharing containers and the database, and one's teardown takes the
- * other's down. A run and `ports pin` both ask it under the claims lock.
- * `worktreeIsolation: false` shares one name on purpose.
+ * Why `root` may not claim under `projectName`, or undefined when it may: two
+ * checkouts under one name share containers and the database, and one's
+ * teardown takes the other's down. `worktreeIsolation: false` shares on purpose.
  */
 function sharedProjectNameRefusal(
 	claims: Record<string, OffsetClaim>,
@@ -715,9 +678,8 @@ function sharedProjectNameRefusal(
 
 /**
  * The first offset above the searched range whose block no claim touches, or
- * undefined when every one up to 65535 is taken. Its ports are in the
- * ephemeral range on Linux, which is why the search stops below it; pinned
- * by hand, it is a way out, not a default.
+ * undefined when every one up to 65535 is taken. Its ports are in the ephemeral
+ * range, so it is only ever pinned by hand.
  */
 function pinnableOffsetAbove(
 	layout: PortLayout,
@@ -738,10 +700,9 @@ export type PinResult =
 /**
  * `buncargo ports pin`: move `root` to the block at `offset` and keep it there.
  *
- * Every port is probed first, outside the claims lock: binding each one takes
- * a while, and every other checkout's allocation waits on that lock. The
- * claims are read again under the lock before the claim is written, so a
- * checkout that claimed the block in the meantime keeps it.
+ * Ports are probed outside the claims lock, which every other checkout's
+ * allocation waits on. The claims are read again under it, so a checkout that
+ * claimed the block in the meantime keeps it.
  */
 export function pinOffset(
 	input: PortPlanInput & {

@@ -1,12 +1,7 @@
 import type { ComputedPorts, ComputedUrls } from "./computed";
-import type {
-	EnvValues,
-	EnvVarsBuilder,
-	EnvVarsContext,
-	OverlayEnvVarNames,
-} from "./config";
-import type { LinkConfig } from "./links";
-import type { ServiceConfig } from "./service";
+import type { EnvValues, EnvVarsContext } from "./config";
+import type { AnyLinks } from "./links";
+import type { AnyServices } from "./service";
 
 /** Configuration for an application (e.g., api, web). */
 export interface AppOptions<TStatic extends EnvValues = EnvValues> {
@@ -23,13 +18,10 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/** Working directory relative to monorepo root */
 	cwd?: string;
 	/**
-	 * Address the app listens on, passed as `HOST` instead of `0.0.0.0`
-	 * (`"127.0.0.1"` keeps it off the network). buncargo also dials it there:
-	 * `<APP>_LOOPBACK_URL`, its localhost `<APP>_URL`, health checks and
-	 * readiness. A server that reads no `HOST` takes it from the command:
-	 * `next dev --hostname=$HOST`. `"127.0.0.1"`, `"0.0.0.0"` or `"::"`: the
-	 * named-host proxy and Tailscale Serve reach an app on IPv4 loopback. Not
-	 * for workers.
+	 * Address the app listens on, passed as `HOST` instead of `0.0.0.0`;
+	 * buncargo also dials it there. `"127.0.0.1"` keeps it off the network. A
+	 * server that reads no `HOST` takes it from the command: `next dev
+	 * --hostname=$HOST`. One of `"127.0.0.1"`, `"0.0.0.0"` or `"::"`.
 	 */
 	host?: string;
 	/** Health check endpoint path (e.g., '/api/health'). Set to false to skip readiness wait. */
@@ -38,39 +30,32 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	healthTimeout?: number;
 	/**
 	 * Base ports this app's process listens on besides `port`, e.g. an emulator
-	 * suite's. Moved by the checkout's offset like `port`, and claimed and
-	 * probed with the checkout's block, so no other checkout lands on them.
-	 * The app reads them as `base + portOffset`; they get no env vars or URLs.
+	 * suite's. Moved by the checkout's offset like `port`; the app reads them
+	 * as `base + portOffset`, and they get no env vars or URLs.
 	 */
 	extraPorts?: readonly number[];
 	/**
-	 * How long the app gets to exit after SIGTERM before it is killed, in
-	 * milliseconds: on stop, restart and `buncargo stop`. Raise it for a
-	 * process that saves data on its way out. Default: 5000.
+	 * Milliseconds from SIGTERM to SIGKILL. Raise it for a process that saves
+	 * data on its way out. Default: 5000.
 	 */
 	stopGraceMs?: number;
 	/**
-	 * Also stop what the app started in process groups of its own when it
-	 * stops or restarts: a CLI that runs its servers `detached`, which outlive
-	 * its group and keep their ports (the Firebase emulators' JVMs). Recorded
-	 * from when it is asked to stop, and stopped once it is down; one left by
-	 * a process that died on its own is cleared from the app's `extraPorts`
-	 * before the next spawn. Leave it off for a tool whose daemon is meant to
-	 * outlive the app (Nx, Gradle). Default: false.
+	 * Also stop what the app started in process groups of its own (the Firebase
+	 * emulators' JVMs), which would outlive it and keep their ports. Leave it
+	 * off for a tool whose daemon is meant to outlive the app (Nx, Gradle).
+	 * Default: false.
 	 */
 	stopDescendants?: boolean;
 	/**
-	 * Send the stop signal again once the app says it is stopping (see
-	 * {@link AppStopAgain}): for a CLI that skips a long clean shutdown on a
-	 * second signal (the Firebase emulators wait up to a minute for queued
-	 * function calls). `stopGraceMs` stays the limit before SIGKILL.
+	 * Send the stop signal again once the app says it is stopping, for a CLI
+	 * that skips a long clean shutdown on a second signal. `stopGraceMs` stays
+	 * the limit before SIGKILL.
 	 */
 	stopAgain?: AppStopAgain;
 	/**
-	 * The app keeps its data only in memory, like an emulator without
-	 * persistence, so a restart empties it. When it is in `seed.afterApps`,
-	 * `buncargo dev` reruns the seed once a restart of it is ready (never
-	 * after its first start, which the run's own seed covers). Default: false.
+	 * A restart empties the app's data, like an emulator without persistence.
+	 * When it is in `seed.afterApps`, `buncargo dev` reruns the seed after each
+	 * restart. Default: false.
 	 */
 	ephemeralData?: boolean;
 	/** Service keys that must be running when this app starts */
@@ -82,8 +67,7 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	requiredApps?: readonly string[];
 	/**
 	 * Spawn only once these apps are healthy (a worker: spawned and alive).
-	 * Also selects them, like `requiredApps`. Holds in every mode, not just
-	 * the `--expose` waves.
+	 * Also selects them, like `requiredApps`.
 	 */
 	startAfter?: readonly string[];
 	/**
@@ -92,39 +76,28 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 */
 	captures?: Readonly<Record<string, CaptureConfig>>;
 	/**
-	 * Steps of this app's start worth reporting, picked out of its output
-	 * line by line (see {@link AppMilestone}): recorded on its row in the run
-	 * registry, shown by `buncargo status`, printed as they happen by
-	 * `buncargo restart --wait`, and waited for by `buncargo wait --step`.
+	 * Steps of this app's start worth reporting, picked out of its output:
+	 * shown by `buncargo status` and `restart --wait`, and waited for by
+	 * `buncargo wait --step`.
 	 */
 	milestones?: readonly AppMilestone[];
 	/**
-	 * Paths to request once the app is ready, one after another and in the
-	 * background, so a dev server that compiles a page on its first request
-	 * (`next dev`) has compiled them before anyone opens one: `["/login"]` or
-	 * `[{ path: "/login", timing: "immediate" }, "/dashboard"]`.
-	 * Never delays the app's readiness or `dev --detach`, never fails the
-	 * app, and runs again after each restart. Requested over loopback; each
-	 * answer is a step on the app's row ("warmed /login in 11.2s"), and
-	 * `buncargo wait --app=<app> --warmed` returns once every path has one.
-	 * An HTML request compiles a server route and the app shell: a client-side
-	 * route's chunks compile only when a browser loads them.
+	 * Paths to request in the background once the app is ready, so a dev server
+	 * that compiles on the first request has done so before anyone opens one:
+	 * `["/login", { path: "/dashboard", timing: "immediate" }]`. Runs again
+	 * after each restart and never delays readiness or fails the app. A
+	 * client-side route's chunks still compile only when a browser loads them.
 	 */
 	warm?: readonly AppWarmPath[];
 	/**
-	 * When `warm` requests run relative to startup seeding.
-	 * Default: `"after-seed"` when the run has an overlapping or post-app seed
-	 * (`seed.afterApps` or `seed.beforeApps: false`), so warming does not
-	 * compete with the seeder for a cold dev server; `"immediate"` runs as soon
-	 * as the app is ready. Individual entries in `warm` may override this via
-	 * `{ path, timing }`. Ignored on later restarts, which warm immediately.
+	 * When `warm` requests run at startup. Default: `"after-seed"` when the seed
+	 * runs beside or after the apps, so warming does not compete with it, else
+	 * `"immediate"`. Restarts always warm immediately.
 	 */
 	warmTiming?: "immediate" | "after-seed";
 	/**
-	 * Acquire a machine-wide warm slot (`~/.buncargo/warm-slots/`,
-	 * `BUNCARGO_WARM_SLOTS`) while warming this app's paths, preventing many
-	 * concurrent worktrees from compiling heavy dev servers simultaneously
-	 * without blocking `tsc`/`bun test` check slots. Default: false.
+	 * Take a machine-wide slot (`BUNCARGO_WARM_SLOTS`) while warming, so many
+	 * worktrees do not compile heavy dev servers at once. Default: false.
 	 */
 	warmSlot?: boolean;
 	/**
@@ -134,16 +107,13 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	restartOn?: readonly string[];
 	/**
 	 * The app is ready once its output matches this, instead of when its
-	 * `healthEndpoint` answers: for a process with nothing to ask over HTTP,
-	 * e.g. Expo's `/Logs for your project/` or a worker's "connected" line.
-	 * Matched on each process, so a restart waits for it again. Times out
-	 * after `healthTimeout`.
+	 * `healthEndpoint` answers: for Expo's `/Logs for your project/` or a
+	 * worker's "connected" line. Times out after `healthTimeout`.
 	 */
 	readyWhen?: RegExp;
 	/**
-	 * Restart this app with a fresh process when one of these paths changes,
-	 * instead of the command's own `--watch` (see {@link AppWatchConfig}).
-	 * `buncargo dev --no-watch` turns it off.
+	 * Restart this app when one of these paths changes, instead of the
+	 * command's own `--watch`. `buncargo dev --no-watch` turns it off.
 	 */
 	watch?: AppWatchConfig;
 	/**
@@ -154,9 +124,8 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/**
 	 * A resource only one run on the machine may use at a time, e.g.
 	 * `"shopify-app:<client_id>"`. While another run holds it, a second run
-	 * skips the app when it is `essential: false` and refuses otherwise,
-	 * naming the holder's checkout; `--takeover` (or `y` at the prompt) stops
-	 * the holder's app and takes the lease.
+	 * skips the app when it is `essential: false` and refuses otherwise;
+	 * `--takeover` stops the holder's app.
 	 */
 	exclusive?: string;
 	/**
@@ -165,11 +134,7 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * app's URL env vars stay origins.
 	 */
 	entryPath?: string;
-	/**
-	 * Optional Next.js dev runtime hooks attached by `nextApp()` (cross-worktree
-	 * Turbopack cache seeding, tracked `next-env.d.ts` guard, and Next MCP
-	 * `compile_route` hints).
-	 */
+	/** Next.js dev hooks, set by `nextApp()`. */
 	nextDev?: {
 		turbopackCache?: boolean;
 		preserveNextEnv?: boolean;
@@ -179,35 +144,29 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/** Constant env vars injected only into this app's own processes */
 	staticEnv?: TStatic;
 	/**
-	 * Fetch this app's Infisical secrets once, in buncargo, and inject them.
-	 * Pass one scope or an array of scopes layered in order (later scopes win).
-	 * Merged below the developer's own environment and below computed env vars.
-	 * Set false to skip this app, including startup prefetch.
+	 * This app's Infisical secrets, fetched once by buncargo: one scope, or
+	 * several layered in order (later scopes win). Merged below the developer's
+	 * own environment and computed env vars. `false` skips this app.
 	 */
 	secrets?: SecretsScopeInput | false;
 	/** Own the TTY (stdin) with `--no-tui`. Only one app may be interactive. Ignored by the TUI. */
 	interactive?: boolean;
 	/**
 	 * Whether the run ends when this app exits. Default: true. With `false` the
-	 * other apps keep going: the app shows as stopped with its exit code, and
-	 * `r` in the TUI (or `buncargo restart <app>`) starts it again. It never
-	 * holds startup up: it is health-checked on the side.
+	 * other apps keep going, startup never waits for it, and `buncargo restart
+	 * <app>` starts it again.
 	 */
 	essential?: boolean;
 	/**
-	 * Single keys that open one of this app's captured URLs, shown in the TUI
-	 * footer once the capture has a value (`buncargo open <app> <capture>` does
-	 * the same from anywhere). Keys must be unique and not one of buncargo's
-	 * (`o e r l q j k`).
+	 * Single keys that open one of this app's captured URLs in the TUI, once the
+	 * capture has a value. Unique, and none of buncargo's own (`o e r l q j k`).
 	 */
 	actions?: readonly AppAction[];
 	/** Start this app after public tunnels are open so env sees *_PUBLIC_URL. */
 	needsPublicUrls?: boolean;
 	/**
-	 * Dev-only HTML route script overlay served through `hostsd` (`.localhost`).
-	 * Injects `/__buncargo/overlay.js` into matching `GET` `text/html` responses
-	 * without editing app code. Leaves non-matching paths, non-HTML responses,
-	 * WebSocket upgrades, and loopback URLs untouched.
+	 * Dev-only script injected into matching HTML responses on the app's named
+	 * `.localhost` host, without editing app code. Loopback URLs are untouched.
 	 */
 	overlay?: AppOverlayConfig | readonly AppOverlayConfig[];
 	/** Computed env vars injected only into this app's own processes */
@@ -259,10 +218,8 @@ interface AppAction {
 
 /**
  * When the app prints a line matching `pattern`, its process group gets
- * SIGTERM again `afterMs` later if the app still runs. Read from the output of
- * every process buncargo spawned, whoever sent the first signal (`stop`,
- * `stop <app>`, `restart`, Ctrl-C, the idle stop, `--takeover`), so the
- * pattern should be a line the app prints only on its way out.
+ * SIGTERM again `afterMs` later if the app still runs. Every line of its
+ * output counts, so the pattern should be one printed only on its way out.
  */
 export interface AppStopAgain {
 	pattern: RegExp;
@@ -275,10 +232,8 @@ export interface AppStopAgain {
 }
 
 /**
- * One step of an app's start, recognized in its output: `{ pattern:
- * /Compiled in (\S+)/, text: (m) => `compiled in ${m[1]}` }`. Matched
- * against each complete line (ANSI and box-drawing stripped), on every
- * process, every time it matches.
+ * One step of an app's start, matched against each complete line of its
+ * output: `{ pattern: /Compiled in (\S+)/, text: (m) => `compiled in ${m[1]}` }`.
  */
 export interface AppMilestone {
 	pattern: RegExp;
@@ -292,13 +247,10 @@ export interface AppMilestone {
 }
 
 /**
- * One value to capture from an app's output.
- *
- * `publicUrl` sets `publicUrls.<app>` / `<APP>_PUBLIC_URL`, exactly like a
- * tunnel URL (normalized to its origin). `value` is `captured.<name>` in hooks,
- * `envVars`, generated files and `buncargo env --get captured.<name>`. `event`
- * only fires `onCapture`. Every kind fires `onCapture` and lands in the run
- * registry, unless it is `secret`.
+ * One value to capture from an app's output. `publicUrl` sets
+ * `publicUrls.<app>` / `<APP>_PUBLIC_URL` like a tunnel URL, `value` is
+ * `captured.<name>` in hooks, `envVars` and generated files, `event` only fires
+ * `onCapture` (as every kind does).
  */
 export interface CaptureConfig {
 	/** The first capture group is the value; without one, the whole match. */
@@ -312,32 +264,24 @@ export interface CaptureConfig {
 	/** Also set this env var to the value, beneath the config's own `env`. */
 	env?: string;
 	/**
-	 * Keep the value in this run's environment only (`env`, `captured.<name>`
-	 * in hooks and generated files): never in the run registry, so neither
-	 * BuncargoBar nor another process's `buncargo env` sees it, and never
-	 * shown under its `label`. For a credential such as a webhook signing
-	 * secret.
+	 * Keep the value in this run's environment only: never in the run registry,
+	 * BuncargoBar or another process's `buncargo env`, and never shown under its
+	 * `label`. For a credential such as a webhook signing secret.
 	 */
 	secret?: boolean;
 }
 
 /**
- * Where an app's secrets live in Infisical.
- *
- * Declared per app; `secrets` at the config level supplies the fields every
- * app shares. Buncargo fetches each distinct scope once per dev run and hands
- * the values to the child processes, so the apps' own loaders never spawn the
- * Infisical CLI, which hangs when several run at once.
+ * Where an app's secrets live in Infisical. Fields left out come from the
+ * config-level `secrets`.
  */
 export interface SecretsScopeConfig {
 	/** Infisical project id. Defaults to `workspaceId` in `<root>/.infisical.json` when present. */
 	projectId?: string;
 	/**
-	 * Infisical organization the project belongs to. A CLI session is scoped
-	 * to it per fetch, so projects in different organizations run side by side
-	 * without `infisical switch`. Unset: the session's own organization, and
-	 * when that one is refused the project, whichever other organization of
-	 * the login can read it.
+	 * Infisical organization the project belongs to, so projects of different
+	 * organizations work side by side without `infisical switch`. Default: the
+	 * session's own, else another of the login that can read the project.
 	 */
 	organizationId?: string;
 	/** Environment slug. Default: `SECRETS_ENV`, else `"dev"`. */
@@ -346,21 +290,11 @@ export interface SecretsScopeConfig {
 	siteUrl?: string;
 	/** Folder, matching the app's own secret path. Default: `"/"`. */
 	path?: string;
-	/**
-	 * Inject only keys matching these exact names or glob patterns (`*`, `?`).
-	 * A key someone adds to the shared Infisical environment then reaches no
-	 * checkout until it matches an entry here.
-	 */
+	/** Inject only keys matching these exact names or globs (`*`, `?`). */
 	only?: readonly string[];
-	/**
-	 * Never inject keys matching these exact names or glob patterns (`*`, `?`),
-	 * such as `FB_PRIVATE_KEY_*` or a mail provider's key that sends real mail.
-	 */
+	/** Never inject keys matching these exact names or globs (`*`, `?`), such as `FB_PRIVATE_KEY_*`. */
 	exclude?: readonly string[];
-	/**
-	 * Keys that must be present after the fetch. A missing one stops the app
-	 * before it spawns, naming the key, instead of the app crashing on it.
-	 */
+	/** Keys that must be present after the fetch. A missing one stops the app before it spawns. */
 	required?: readonly string[];
 }
 
@@ -399,22 +333,12 @@ export interface ExpoAppOptions {
 	simulator?: string;
 }
 
-/**
- * The `staticEnv` object a service or app declared.
- *
- * Widens to {@link EnvValues} when nothing was declared, which
- * {@link OverlayEnvVarNames} then reads as "no extra keys".
- */
+/** The `staticEnv` a service or app declared; {@link EnvValues} (no extra keys) when none. */
 export type DeclaredStaticEnv<T> = "staticEnv" extends keyof T
 	? NonNullable<T["staticEnv"]>
 	: EnvValues;
 
-/**
- * The object an app's own `envVars` builder returns.
- *
- * Widens to {@link EnvValues} when the app declares no builder or the builder's
- * return was already erased, so callers get "no extra keys" rather than an error.
- */
+/** What an app's own `envVars` builder returns; {@link EnvValues} (no extra keys) when there is none. */
 export type DeclaredAppEnvVars<TApp> = "envVars" extends keyof TApp
 	? NonNullable<TApp["envVars"]> extends (...args: never[]) => infer TReturn
 		? [TReturn] extends [EnvValues]
@@ -431,38 +355,23 @@ type AppDefinitionBase<T extends AppConfig> = T extends AppConfig
 /** Every key an app definition may set. */
 type AppKey = keyof AppOptions | "kind" | "port";
 
-/**
- * `never` for each key of `T` no app takes. `TApps` is inferred from the
- * literal, so a misspelt key (`healthEndpont`) would otherwise become part of
- * the app's type and pass silently.
- */
+// `TApps` is inferred from the literal, so a misspelt key (`healthEndpont`)
+// would otherwise become part of the app's type and pass silently.
 type NoUnknownAppKeys<T> = {
 	[P in Exclude<keyof T, AppKey>]: never;
 };
 
-/**
- * `TApps` with every position that names a service or app key narrowed to this
- * config's own keys, plus the keys its integrations add (`TAddedServices`,
- * `TAddedApps`).
- *
- * The `envVars` parameters are spelled out with `NoInfer` rather than reused
- * from {@link EnvVarsBuilder}: a builder that reads `ports.web` would otherwise
- * make `TApps` an inference target from inside the very object it is inferred
- * from, and TypeScript resolves that circularity by falling back to the
- * `Record<string, AppConfig>` constraint, which loses every app key. The return
- * type is carried over from the app's own declaration so `buildAppEnvVars` can
- * see it.
- *
- * The `never` branch keeps the no-apps instantiation (`Record<string, never>`)
- * assignable to `Record<string, AppConfig>`; rewriting `never` would otherwise
- * drop the required `port` / `devCommand` members.
- */
+/** `TApps` with every service and app name narrowed to the keys the config and its integrations declare. */
+// `envVars` is spelled out with `NoInfer`: a builder reading `ports.web` would
+// otherwise make `TApps` an inference target inside itself, and every app key
+// is lost to the `AnyApps` constraint. The `never` branch keeps the no-apps
+// instantiation assignable to `AnyApps`.
 export type TypedAppDefinitions<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TAddedServices extends string = never,
 	TAddedApps extends string = never,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > = {
 	[K in keyof TApps]: [TApps[K]] extends [never]
 		? TApps[K]
@@ -490,3 +399,6 @@ export type TypedAppDefinitions<
 					) => DeclaredAppEnvVars<TApps[K]>;
 				};
 };
+
+/** A config's apps with their keys unknown. */
+export type AnyApps = Record<string, AppConfig>;

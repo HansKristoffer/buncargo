@@ -1,12 +1,8 @@
 import { applyIntegrations } from "../config/integrations";
 import { findMonorepoRoot } from "../core/ports";
-import { evaluateConfigExport } from "../loader/evaluate-config";
+import { importConfigExport } from "../loader/evaluate-config";
 import { resolveConfigLocation } from "../loader/find-config-file";
-import type {
-	AnyDevEnvironment,
-	BuncargoIntegration,
-	IntegrationConfig,
-} from "../types";
+import type { BuncargoIntegration, IntegrationConfig } from "../types";
 import { CliError } from "./errors";
 
 const BUILT_IN: Record<string, () => Promise<BuncargoIntegration>> = {
@@ -17,9 +13,8 @@ const BUILT_IN: Record<string, () => Promise<BuncargoIntegration>> = {
 /**
  * The config in reach with its integrations applied, or undefined.
  *
- * Imported rather than built into an environment: listing tasks and
- * integration commands needs names, not ports, and must not fail because a
- * port or Docker is unavailable. Anything that goes wrong reads as no config.
+ * Imported rather than built into an environment: listing commands must not
+ * fail because a port or Docker is unavailable. Any failure reads as no config.
  */
 export async function readAppliedConfig(): Promise<
 	IntegrationConfig | undefined
@@ -27,14 +22,9 @@ export async function readAppliedConfig(): Promise<
 	try {
 		const location = resolveConfigLocation(process.cwd());
 		if (!location) return undefined;
-		const mod = (await import(location.configPath)) as { default?: unknown };
-		if (mod.default === undefined) return undefined;
-		const config = evaluateConfigExport(
-			mod.default,
-			{ root: location.root, configDir: location.configDir },
-			location.configPath,
-		) as unknown as IntegrationConfig;
-		return applyIntegrations(config, {
+		const config = await importConfigExport(location);
+		if (!config) return undefined;
+		return applyIntegrations(config as unknown as IntegrationConfig, {
 			root: location.root,
 			external: location.external,
 		});
@@ -99,7 +89,6 @@ export async function runIntegrationCommand(
 	return command.run({
 		args: rest,
 		root: findMonorepoRoot(),
-		loadEnv: async () =>
-			(await (await import("../loader")).loadDevEnv()) as AnyDevEnvironment,
+		loadEnv: async () => (await import("../loader")).loadDevEnv(),
 	});
 }

@@ -1,7 +1,6 @@
 import { getErrorMessage } from "hanzio";
 import {
 	BAR_APP_NAME,
-	BAR_SOURCE_VERSION,
 	barDecline,
 	fetchLatestBarRelease,
 	findInstalledBar,
@@ -18,31 +17,18 @@ import {
 import { findMonorepoRoot } from "../../core/ports";
 import { REGISTRY_VERSION } from "../../core/run-registry";
 import {
-	type AnyCommand,
 	BASE_EXITS,
+	type Command,
 	defineCommand,
 	defineGroup,
 } from "../command-spec";
 import * as log from "../log";
 
-/**
- * Never fires: Ctrl-C ends a `bar` command's process, and the download's own
- * deadline bounds the rest.
- */
-const COMMAND_SIGNAL = new AbortController().signal;
-
-/**
- * `buncargo bar`: the menu bar app, from the CLI side.
- *
- * Install, update, open, check and remove. The CLI is the only updater (the
- * app ships no update checker), so `update` here and the background check in
- * `dev` are the two ways an installed app ever moves forward.
- */
 function barStep(
 	name: string,
 	summary: string,
 	run: () => Promise<void> | void,
-): AnyCommand {
+): Command {
 	return defineCommand({
 		spec: { name: `bar ${name}`, summary, flags: {} },
 		exits: BASE_EXITS,
@@ -64,6 +50,10 @@ const statusCommand = barStep(
 	() => printStatus(),
 );
 
+/**
+ * The menu bar app, from the CLI side. The app ships no update checker: `update`
+ * here and the background check in `dev` are the only ways it moves forward.
+ */
 export const barCommand = defineGroup({
 	spec: { name: "bar", summary: "The BuncargoBar menu bar app" },
 	subcommands: {
@@ -103,9 +93,7 @@ export const barCommand = defineGroup({
 				openBar(installed);
 			},
 		),
-		// Deliberately does not persist a decline: removing the app is not the
-		// same as never wanting to be asked, and the next `dev` offering it
-		// again is the honest reading of an uninstall.
+		// Persists no decline: removing the app is not never wanting to be asked.
 		uninstall: barStep("uninstall", "Quit and remove the app", async () => {
 			const removed = await uninstallBar();
 			log.done(
@@ -140,15 +128,11 @@ async function runInstall(fromSource: boolean): Promise<void> {
 	}
 
 	log.info(`Downloading ${BAR_APP_NAME}…`);
-	const result = await installBar({ signal: COMMAND_SIGNAL });
+	const result = await installBar();
 	log.done(`Installed ${BAR_APP_NAME} ${result.version} to ${result.path}`);
 	openBar(result.path);
 }
 
-/**
- * Always passes `minRegistryVersion`, so a release that cannot read this CLI's
- * registry is refused with a message rather than installed over a working app.
- */
 async function runUpdate(): Promise<void> {
 	const installed = readInstalledBarInfo();
 	if (!installed) {
@@ -173,10 +157,7 @@ async function runUpdate(): Promise<void> {
 	log.info(
 		`Updating ${BAR_APP_NAME} ${installed.version ?? "?"} → ${release.version}…`,
 	);
-	const result = await installBar({
-		signal: COMMAND_SIGNAL,
-		minRegistryVersion: REGISTRY_VERSION,
-	});
+	const result = await installBar();
 	log.done(
 		result.relaunched
 			? `Updated ${BAR_APP_NAME} to ${result.version} and restarted it`
@@ -210,11 +191,7 @@ async function printStatus(): Promise<void> {
 	// Last, and tolerated when it fails: `bar status` has to work on a plane.
 	try {
 		const release = await fetchLatestBarRelease();
-		const behind =
-			release &&
-			info?.version &&
-			info.version !== BAR_SOURCE_VERSION &&
-			info.version !== release.version;
+		const behind = release && info?.version && info.version !== release.version;
 		log.line(
 			`latest: ${release ? release.version : "none published"}${behind ? " — `buncargo bar update`" : ""}`,
 		);

@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "bun:test";
-import { loopbackFor, warmUp } from "./warm-up";
+import { warmUp } from "./warm-up";
 
 let server: ReturnType<typeof Bun.serve> | undefined;
 afterEach(() => server?.stop(true));
@@ -38,7 +38,6 @@ it("requests each path in order and reports each as a step", async () => {
 		origin,
 		paths: ["/login", "/"],
 		signal: new AbortController().signal,
-		current: () => true,
 		report,
 	});
 	expect(asked).toEqual(["/login", "/"]);
@@ -57,7 +56,6 @@ it("reports a page that errors or cannot be reached as a failed step, and goes o
 		origin,
 		paths: ["/boom", "/missing", "/ok"],
 		signal: new AbortController().signal,
-		current: () => true,
 		report,
 	});
 	expect(steps[0]).toMatchObject({ failed: true });
@@ -75,7 +73,6 @@ it("reports a page that errors or cannot be reached as a failed step, and goes o
 		origin,
 		paths: ["/ok"],
 		signal: new AbortController().signal,
-		current: () => true,
 		report: closed.report,
 	});
 	expect(closed.steps[0]?.failed).toBe(true);
@@ -83,10 +80,10 @@ it("reports a page that errors or cannot be reached as a failed step, and goes o
 });
 
 it("stops, reporting nothing more, once the process is replaced", async () => {
-	let current = true;
+	const replaced = new AbortController();
 	const { origin, asked } = serve({
 		"/a": () => {
-			current = false;
+			replaced.abort();
 			return new Response("ok");
 		},
 		"/b": () => new Response("ok"),
@@ -95,18 +92,11 @@ it("stops, reporting nothing more, once the process is replaced", async () => {
 	await warmUp({
 		origin,
 		paths: ["/a", "/b"],
-		signal: new AbortController().signal,
-		current: () => current,
+		signal: replaced.signal,
 		report,
 	});
 	expect(asked).toEqual(["/a"]);
 	expect(steps).toEqual([]);
-});
-
-it("asks over loopback, IPv6 for an app bound to ::1", () => {
-	expect(loopbackFor(undefined)).toBe("127.0.0.1");
-	expect(loopbackFor("0.0.0.0")).toBe("127.0.0.1");
-	expect(loopbackFor("::1")).toBe("[::1]");
 });
 
 it("defers requests until `after` resolves, and skips quietly when `after` rejects", async () => {
@@ -119,7 +109,6 @@ it("defers requests until `after` resolves, and skips quietly when `after` rejec
 		origin,
 		paths: ["/login"],
 		signal: new AbortController().signal,
-		current: () => true,
 		report,
 		after: gate.promise,
 	});
@@ -138,7 +127,6 @@ it("defers requests until `after` resolves, and skips quietly when `after` rejec
 		origin,
 		paths: ["/login"],
 		signal: new AbortController().signal,
-		current: () => true,
 		report: skipped.report,
 		after: rejected,
 	});
@@ -158,7 +146,6 @@ it("runs warm requests inside an optional gate", async () => {
 		origin,
 		paths: ["/a", "/b", "/c"],
 		signal: new AbortController().signal,
-		current: () => true,
 		report,
 		gate: async (work) => {
 			events.push("enter");

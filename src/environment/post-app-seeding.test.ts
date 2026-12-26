@@ -12,6 +12,7 @@ import {
 	useTempDirs,
 	useTempHome,
 } from "../core/test-env.testing";
+import type { AnyApps, AnyServices, DevConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 import { SeedFailedError } from "./seed-startup";
 
@@ -122,10 +123,75 @@ console.log("plantr: seeded");
 	return path;
 }
 
-function makeDir(prefix: string): string {
-	const dir = tempDir(prefix);
+/**
+ * A checkout with an emulator the seed fills and an app that reads it, their
+ * scripts and `apps` config, and the files that record what ran: `exportMarker`
+ * on the emulator's SIGTERM, `bootFile` on the app's start.
+ */
+function scene(seedScript?: Parameters<typeof writeSeedScript>[1]) {
+	const dir = tempDir("buncargo-post-seed-");
 	writeFileSync(join(dir, "package.json"), "{}");
-	return dir;
+	const [emulatorPort, appPort] = freePorts(2);
+	const exportMarker = join(dir, "exported.txt");
+	const bootFile = join(dir, "app-boot.txt");
+	const emulatorPath = writeEmulatorScript(dir, exportMarker);
+	writeAppScript(dir, bootFile);
+	writeSeedScript(dir, seedScript);
+
+	const apps = {
+		emulator: {
+			port: emulatorPort,
+			devCommand: "bun emulator.ts",
+			readyWhen: /EMULATOR_READY/,
+			stopGraceMs: 5_000,
+		},
+		app: {
+			port: appPort,
+			devCommand: "bun app.ts",
+			healthEndpoint: "/",
+		},
+	};
+	return { dir, emulatorPort, exportMarker, bootFile, emulatorPath, apps };
+}
+
+/** An environment in `dir`, stopped after the test. */
+function environment<TApps extends AnyApps>(
+	dir: string,
+	config: Pick<DevConfig<AnyServices, TApps>, "apps" | "seed">,
+) {
+	const env = createDevEnvironment(
+		{
+			projectPrefix: "postseed",
+			services: {},
+			...config,
+			options: { hosts: false, worktreeIsolation: false, verbose: false },
+		},
+		{ root: dir },
+	);
+	cleanups.push(() => env.stop());
+	return env;
+}
+
+/** The scene's `dev.config.ts`, with a `seed.check` that `--seed` must ignore. */
+function writeCliConfig({ dir, apps }: ReturnType<typeof scene>): void {
+	const { readyWhen, ...emulator } = apps.emulator;
+	writeFileSync(
+		join(dir, "dev.config.ts"),
+		`export default {
+			projectPrefix: "cliseed",
+			services: {},
+			apps: {
+				emulator: { ...${JSON.stringify(emulator)}, readyWhen: ${readyWhen} },
+				app: ${JSON.stringify(apps.app)},
+			},
+			seed: {
+				afterApps: ["emulator"],
+				command: "bun seed.ts",
+				check: async () => false,
+			},
+			options: { hosts: false, worktreeIsolation: false },
+		};`,
+	);
 }
 
 /** `buncargo dev --seed` in `dir`, on a developer's machine of its own. */
@@ -137,46 +203,20 @@ function devSeed(dir: string) {
 
 describe("post-app seeding (seed.afterApps)", () => {
 	it("waits for prerequisite apps, runs seed.check + seed.command, then starts dependent apps", async () => {
-		const dir = makeDir("buncargo-post-seed-block-");
-		const [emuPort, appPort] = freePorts(2);
-		const exportMarker = join(dir, "exported.txt");
-		const bootFile = join(dir, "app-boot.txt");
-		writeEmulatorScript(dir, exportMarker);
-		writeAppScript(dir, bootFile);
-		writeSeedScript(dir);
-
+		const { dir, bootFile, apps } = scene();
 		let checkSawEmulator = false;
-		const env = createDevEnvironment(
-			{
-				projectPrefix: "postseed",
-				services: {},
-				apps: {
-					emulator: {
-						port: emuPort,
-						devCommand: "bun emulator.ts",
-						readyWhen: /EMULATOR_READY/,
-						stopGraceMs: 5_000,
-					},
-					app: {
-						port: appPort,
-						devCommand: "bun app.ts",
-						healthEndpoint: "/",
-					},
+		const env = environment(dir, {
+			apps,
+			seed: {
+				afterApps: ["emulator"],
+				command: "bun seed.ts",
+				check: async ({ urls }) => {
+					const state = await (await fetch(`${urls.emulator}/state`)).text();
+					checkSawEmulator = state === "empty";
+					return state === "empty";
 				},
-				seed: {
-					afterApps: ["emulator"],
-					command: "bun seed.ts",
-					check: async ({ urls }) => {
-						const state = await (await fetch(`${urls.emulator}/state`)).text();
-						checkSawEmulator = state === "empty";
-						return state === "empty";
-					},
-				},
-				options: { hosts: false, worktreeIsolation: false, verbose: false },
 			},
-			{ root: dir },
-		);
-		cleanups.push(() => env.stop());
+		});
 
 		const pids = await env.start({ watchdog: false, productionBuild: false });
 		expect(pids?.emulator).toBeGreaterThan(0);
@@ -188,44 +228,22 @@ describe("post-app seeding (seed.afterApps)", () => {
 	}, 20_000);
 
 	it("overlaps remaining apps when seed.beforeApps is false while still waiting for afterApps first", async () => {
-		const dir = makeDir("buncargo-post-seed-overlap-");
-		const [emuPort, appPort] = freePorts(2);
-		const exportMarker = join(dir, "exported.txt");
-		const bootFile = join(dir, "app-boot.txt");
-		const gateFile = join(dir, "release-seed.txt");
-		const startedFile = join(dir, "seed-started.txt");
-		writeEmulatorScript(dir, exportMarker);
-		writeAppScript(dir, bootFile);
-		writeSeedScript(dir, { gateFile, startedFile });
-
-		const env = createDevEnvironment(
-			{
-				projectPrefix: "postoverlap",
-				services: {},
-				apps: {
-					emulator: {
-						port: emuPort,
-						devCommand: "bun emulator.ts",
-						readyWhen: /EMULATOR_READY/,
-					},
-					app: {
-						port: appPort,
-						devCommand: "bun app.ts",
-						// Starts after emulator is up, but does NOT wait for the gated seed!
-						startAfter: ["emulator"],
-						healthEndpoint: "/",
-					},
-				},
-				seed: {
-					afterApps: ["emulator"],
-					beforeApps: false,
-					command: "bun seed.ts",
-				},
-				options: { hosts: false, worktreeIsolation: false, verbose: false },
+		const gateDir = tempDir("buncargo-seed-gate-");
+		const gateFile = join(gateDir, "release-seed.txt");
+		const startedFile = join(gateDir, "seed-started.txt");
+		const { dir, bootFile, apps } = scene({ gateFile, startedFile });
+		const env = environment(dir, {
+			apps: {
+				...apps,
+				// Starts after emulator is up, but does NOT wait for the gated seed!
+				app: { ...apps.app, startAfter: ["emulator"] },
 			},
-			{ root: dir },
-		);
-		cleanups.push(() => env.stop());
+			seed: {
+				afterApps: ["emulator"],
+				beforeApps: false,
+				command: "bun seed.ts",
+			},
+		});
 
 		const starting = env.start({ watchdog: false, productionBuild: false });
 		// Wait until BOTH the seed started (after emulator ready) AND `app` booted
@@ -246,40 +264,11 @@ describe("post-app seeding (seed.afterApps)", () => {
 	}, 20_000);
 
 	it("stops prerequisite apps cleanly when the post-app seed fails", async () => {
-		const dir = makeDir("buncargo-post-seed-fail-");
-		const [emuPort, appPort] = freePorts(2);
-		const exportMarker = join(dir, "exported.txt");
-		const bootFile = join(dir, "app-boot.txt");
-		writeEmulatorScript(dir, exportMarker);
-		writeAppScript(dir, bootFile);
-		writeSeedScript(dir, { fail: true });
-
-		const env = createDevEnvironment(
-			{
-				projectPrefix: "postfail",
-				services: {},
-				apps: {
-					emulator: {
-						port: emuPort,
-						devCommand: "bun emulator.ts",
-						readyWhen: /EMULATOR_READY/,
-						stopGraceMs: 5_000,
-					},
-					app: {
-						port: appPort,
-						devCommand: "bun app.ts",
-						healthEndpoint: "/",
-					},
-				},
-				seed: {
-					afterApps: ["emulator"],
-					command: "bun seed.ts",
-				},
-				options: { hosts: false, worktreeIsolation: false, verbose: false },
-			},
-			{ root: dir },
-		);
-		cleanups.push(() => env.stop());
+		const { dir, bootFile, exportMarker, apps } = scene({ fail: true });
+		const env = environment(dir, {
+			apps,
+			seed: { afterApps: ["emulator"], command: "bun seed.ts" },
+		});
 
 		const caught = await env
 			.start({ watchdog: false, productionBuild: false })
@@ -291,90 +280,29 @@ describe("post-app seeding (seed.afterApps)", () => {
 	}, 20_000);
 
 	it("runs `buncargo dev --seed` by starting prerequisite apps, seeding, and tearing them down gracefully", async () => {
-		const dir = makeDir("buncargo-cli-seed-after-");
-		const [emuPort, webPort] = freePorts(2);
-		const exportMarker = join(dir, "exported.txt");
-		const webBootFile = join(dir, "web-boot.txt");
-		writeEmulatorScript(dir, exportMarker);
-		writeAppScript(dir, webBootFile);
-		writeSeedScript(dir);
-
-		writeFileSync(
-			join(dir, "dev.config.ts"),
-			`export default {
-				projectPrefix: "cliseed",
-				services: {},
-				apps: {
-					emulator: {
-						port: ${emuPort},
-						devCommand: "bun emulator.ts",
-						readyWhen: /EMULATOR_READY/,
-						stopGraceMs: 5000,
-					},
-					web: {
-						port: ${webPort},
-						devCommand: "bun app.ts",
-						healthEndpoint: "/",
-					},
-				},
-				seed: {
-					afterApps: ["emulator"],
-					command: "bun seed.ts",
-					// Ignored by --seed (forced).
-					check: async () => false,
-				},
-				options: { hosts: false, worktreeIsolation: false },
-			};`,
-		);
+		const checkout = scene();
+		const { dir, bootFile, exportMarker } = checkout;
+		writeCliConfig(checkout);
 
 		const { stdout, stderr, exitCode } = await devSeed(dir);
 
 		expect({ exitCode, stderr }).toMatchObject({ exitCode: 0 });
 		expect(Bun.stripANSI(stdout)).toContain("Seeding complete");
 		// Non-prerequisite app must NOT have been started by `dev --seed`.
-		expect(existsSync(webBootFile)).toBe(false);
+		expect(existsSync(bootFile)).toBe(false);
 		// Emulator ran, received seeded state, and exited cleanly via SIGTERM (exporting data!).
 		expect(readFileSync(exportMarker, "utf8")).toBe("exported-seeded");
 	}, 20_000);
 
 	it("reuses an already-running prerequisite app in `buncargo dev --seed` without stopping it", async () => {
-		const dir = makeDir("buncargo-cli-seed-reuse-");
-		const [emuPort, webPort] = freePorts(2);
-		const exportMarker = join(dir, "exported.txt");
-		const webBootFile = join(dir, "web-boot.txt");
-		const emuPath = writeEmulatorScript(dir, exportMarker);
-		writeAppScript(dir, webBootFile);
-		writeSeedScript(dir);
-
-		writeFileSync(
-			join(dir, "dev.config.ts"),
-			`export default {
-				projectPrefix: "cliseedreuse",
-				services: {},
-				apps: {
-					emulator: {
-						port: ${emuPort},
-						devCommand: "bun emulator.ts",
-						readyWhen: /EMULATOR_READY/,
-					},
-					web: {
-						port: ${webPort},
-						devCommand: "bun app.ts",
-						healthEndpoint: "/",
-					},
-				},
-				seed: {
-					afterApps: ["emulator"],
-					command: "bun seed.ts",
-				},
-				options: { hosts: false, worktreeIsolation: false },
-			};`,
-		);
+		const checkout = scene();
+		const { dir, emulatorPort, emulatorPath, exportMarker } = checkout;
+		writeCliConfig(checkout);
 
 		// Start the emulator independently first (simulating an already-running `buncargo dev`).
-		const preExisting = Bun.spawn([process.execPath, emuPath], {
+		const preExisting = Bun.spawn([process.execPath, emulatorPath], {
 			cwd: dir,
-			env: envWith({ PORT: String(emuPort) }),
+			env: envWith({ PORT: String(emulatorPort) }),
 			stdin: "ignore",
 			stdout: "pipe",
 			stderr: "pipe",
@@ -389,7 +317,7 @@ describe("post-app seeding (seed.afterApps)", () => {
 		// Wait until the pre-existing emulator answers HTTP.
 		await until(
 			() =>
-				fetch(`http://127.0.0.1:${emuPort}/state`).then(
+				fetch(`http://127.0.0.1:${emulatorPort}/state`).then(
 					(res) => res.ok,
 					() => false,
 				),
@@ -404,7 +332,7 @@ describe("post-app seeding (seed.afterApps)", () => {
 		expect(isProcessAlive(preExisting.pid)).toBe(true);
 		expect(existsSync(exportMarker)).toBe(false);
 		expect(
-			await (await fetch(`http://127.0.0.1:${emuPort}/state`)).text(),
+			await (await fetch(`http://127.0.0.1:${emulatorPort}/state`)).text(),
 		).toBe("seeded");
 	}, 20_000);
 });

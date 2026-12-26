@@ -1,9 +1,11 @@
 import { resolve } from "node:path";
-import { withDeadline, withSignal } from "../core/deadline";
+import { interpolateCliName } from "../core/runtime-flags";
+import { plural } from "../core/style";
 import type { PrismaConfig, ResolvedService } from "../types";
 import { resolvePrismaConfig } from "./config";
-import { LOOPBACK_HOSTNAMES } from "./foreign-urls";
+import { LOOPBACK_HOSTNAMES, postgresUrl } from "./foreign-urls";
 import { appliedButMissing, listMigrationFolders } from "./migration-chain";
+import { queryPostgres } from "./postgres-query";
 
 export interface MigrationRow {
 	migration_name: string;
@@ -16,24 +18,9 @@ export async function readMigrationRows(
 	url: string,
 	signal?: AbortSignal,
 ): Promise<MigrationRow[]> {
-	return withDeadline(
-		async (querySignal) => {
-			// Node consumers can import the library without loading this Bun-only shortcut.
-			const { SQL } = await import("bun");
-			querySignal.throwIfAborted();
-			const sql = new SQL(url, { max: 1, connectionTimeout: 2 });
-			const query = sql<
-				MigrationRow[]
-			>`SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations`.execute();
-			const cancel = () => query.cancel();
-			querySignal.addEventListener("abort", cancel, { once: true });
-			try {
-				return await withSignal(query, querySignal);
-			} finally {
-				querySignal.removeEventListener("abort", cancel);
-				await sql.close({ timeout: 0 });
-			}
-		},
+	return queryPostgres<MigrationRow>(
+		url,
+		"SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations",
 		2000,
 		signal,
 	);
@@ -54,11 +41,8 @@ export async function appliedMigrationCount(
 	if (input.service.preset !== "postgres" || !input.url) return;
 
 	try {
-		const url = new URL(input.url);
-		const isLocalPostgres =
-			LOOPBACK_HOSTNAMES.has(url.hostname) &&
-			["postgres:", "postgresql:"].includes(url.protocol);
-		if (!isLocalPostgres) return;
+		const url = postgresUrl(input.url);
+		if (!url || !LOOPBACK_HOSTNAMES.has(url.hostname)) return;
 
 		const { cwd, migrations } = resolvePrismaConfig(input.prisma);
 		const local = await listMigrationFolders(
@@ -100,4 +84,18 @@ export async function missingAppliedMigrations(
 	} catch {
 		return undefined;
 	}
+}
+
+/** What is wrong with a database {@link missingAppliedMigrations} found, then the way past it. */
+export function squashedChainLines(
+	database: string,
+	missing: readonly string[],
+): string[] {
+	const count = plural(missing.length, "migration");
+	return [
+		`${database} applied ${count} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
+		interpolateCliName(
+			"Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",
+		),
+	];
 }

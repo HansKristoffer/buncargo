@@ -10,16 +10,11 @@ import {
 /**
  * Route owners judged by process identity, for the CLI's registry writers.
  *
- * Its own module so the daemon, which reaches the registry but must fork
- * nothing, does not carry it: on macOS reading identity takes one `ps` for
- * the whole list. A route with no recorded identity is judged by its pid, and
- * one whose identity cannot be read counts as live, as everywhere liveness is
- * decided.
+ * Its own module so the daemon, which must fork nothing, does not carry it: on
+ * macOS reading identity takes a `ps`. A route with no recorded identity is
+ * judged by its pid, and an unreadable identity counts as live.
  */
-export const identityRouteOwners: RouteOwners = async (routes) => {
-	const matches = await processIdentityMatcherAsync(routes);
-	return ({ pid, processIdentity }) => matches(pid, processIdentity);
-};
+export const identityRouteOwners: RouteOwners = processIdentityMatcherAsync;
 
 /**
  * The entries of `root`'s plan whose named URL is live

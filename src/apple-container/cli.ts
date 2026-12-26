@@ -7,14 +7,7 @@ import {
 } from "../container-runtime/runtime-cli";
 import { lookupOnPath } from "../core/tool-binary";
 
-/**
- * The one place Apple's `container` binary is executed.
- *
- * Injectable so the lifecycle and status layers can be tested without the
- * runtime installed. Spawned as argv without a shell, so nothing here has to
- * quote a volume path or an image argument, matching the Docker backend.
- */
-
+/** The one place Apple's `container` binary is executed. */
 export interface AppleContainerCli {
 	/** Whether the binary could be found at all. */
 	readonly found: boolean;
@@ -43,24 +36,13 @@ export function createAppleContainerCli(binary?: string): AppleContainerCli {
 }
 
 /**
- * Apple phrases "no such container" (or volume) several ways depending on
- * the subcommand. A missing image is not one: read as a missing container, a
- * `start` that failed for its image would fall through to a `run` that
- * collides with the container still there.
+ * The container or volume is gone. Not a missing image or mount folder: a
+ * `start` that failed for one would fall through to a `run` that collides
+ * with the container still there.
  */
 export function isMissingResourceMessage(message: string): boolean {
-	const missing =
-		/not ?found|no such|does not exist|unknown container|not exist/i.test(
-			message,
-		);
-	const aboutImage =
-		/\bimage\b[^\n]*not ?found|no such image|manifest unknown/i.test(message);
-	return missing && !aboutImage;
-}
-
-/** `start` refused because the container runs already. */
-export function isAlreadyRunningMessage(message: string): boolean {
-	return /already (running|started)/i.test(message);
+	const aboutImage = /\bimage\b[^\n]*not ?found/i.test(message);
+	return /not ?found/i.test(message) && !aboutImage;
 }
 
 /**

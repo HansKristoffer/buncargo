@@ -7,15 +7,6 @@ import type {
 } from "../types";
 
 /**
- * Compose's own `${VAR}` substitution, and the fingerprint built on top of it.
- *
- * This is compose semantics, not one backend's: `docker compose` interpolates
- * the file before running it and the generated model depends on that, while the
- * Apple backend has to do the substitution itself. Both read the same rules
- * from here so they cannot disagree about what a service definition means.
- */
-
-/**
  * The labels buncargo puts on every service container it creates, on both
  * runtimes, and reads back to find a project's containers.
  */
@@ -57,17 +48,11 @@ const INTERPOLATION_PATTERN =
 	/\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
 
 /**
- * Apply compose's `${VAR}` substitution forms.
+ * Apply compose's `${VAR}` substitution forms, which the generated model relies
+ * on (`${POSTGRES_PORT:-5432}`) and Apple's CLI does not do itself.
  *
- * `docker compose` interpolates the file before running it, and the generated
- * model relies on that: port bindings are written as `${POSTGRES_PORT:-5432}`.
- * Apple's CLI does no substitution, so leaving it out would publish a literal
- * `${POSTGRES_PORT:-5432}` and fail on every preset.
- *
- * The colon is the difference between "unset or empty" and "unset only", and
- * compose treats the two apart: `${VAR:-d}` replaces an empty value, `${VAR-d}`
- * keeps it. Collapsing them would silently substitute a default over a variable
- * the user deliberately set to empty.
+ * The colon is "unset or empty" against "unset only": `${VAR:-d}` replaces an
+ * empty value, `${VAR-d}` keeps one the user set on purpose.
  */
 export function interpolate(
 	value: string,
@@ -183,12 +168,9 @@ function withoutHashLabel(
 }
 
 /**
- * Fingerprint the parts of a service that cannot change on a running container.
- *
- * Recorded as a label so a later run can tell "this container is mine and
- * still matches" from "the config changed underneath it", and recreate only in
- * the second case. Buncargo's own hash label is excluded so the hash never
- * covers itself; user labels stay part of the definition.
+ * Fingerprint what cannot change on a running container, recorded as a label
+ * so a later run recreates it only when the config changed. The hash label is
+ * excluded, so the hash never covers itself; user labels count.
  */
 export function configHashFor(service: DockerComposeServiceRaw): string {
 	return sha256Hex(stableStringify(withoutHashLabel(service))).slice(0, 16);

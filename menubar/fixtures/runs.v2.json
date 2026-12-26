@@ -38,6 +38,7 @@
           "pid": 1,
           "url": "https://t3code-f003056f.lullu.localhost",
           "loopbackUrl": "http://localhost:9273",
+          "openUrl": "https://t3code-f003056f.lullu.localhost",
           "hostname": "t3code-f003056f.lullu.localhost",
           "status": "ready",
           "exclusive": "shopify-app:0123456789abcdef0123456789abcdef",
@@ -80,6 +81,7 @@
           "port": 7200,
           "url": "http://localhost:7200",
           "loopbackUrl": "http://localhost:7200",
+          "openUrl": "http://localhost:7200",
           "status": "reused"
         },
         {

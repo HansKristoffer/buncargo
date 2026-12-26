@@ -1,231 +1,159 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import type { Clock } from "../clock";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ContainerRuntimeName } from "../../types";
 import { describePortConflict } from "../port-allocation";
 import { externalStackProjectName } from "../ports";
-import { until } from "../test-env.testing";
+import { steppedClock, until, useTempDirs } from "../test-env.testing";
 import { isProcessAlive } from "./lifecycle";
 import {
 	classifyPortOccupant,
 	createPortOwnerSnapshot,
-	createPortOwnerSnapshotAsync,
 	currentPortOwner,
 	formatPortOwner,
 	getProcessOnPort,
 	killPortOwner,
 	killPortOwnerFoundBy,
+	type PortOccupantAction,
 	type PortOwner,
 	portsToRead,
-	signalProcessTree,
 	staleStackProject,
 	withBindProbe,
 } from "./port-owner";
 import { canBindPort, waitForPortsReleased } from "./port-probe";
+import { signalProcessTree } from "./signal-tree";
+
+const tempDir = useTempDirs();
+
+const container = (
+	composeProject: string,
+	runtime?: ContainerRuntimeName,
+): PortOwner => ({
+	kind: "container",
+	container: { id: "abc", name: "web-1", composeProject, runtime },
+});
+const processIn = (cwd: string): PortOwner => ({
+	kind: "process",
+	pids: [12],
+	command: "vite",
+	cwd,
+});
 
 describe("classifyPortOccupant", () => {
-	it("reuses a container from this compose project", () => {
-		expect(
-			classifyPortOccupant(
-				{
-					kind: "container",
-					container: {
-						id: "abc",
-						name: "gey-postgres-1",
-						composeProject: "gey-main",
-					},
-				},
-				{ root: "/repo", projectName: "gey-main" },
-			),
-		).toBe("reuse");
+	const run = { root: "/repo", projectName: "gey-main" };
+	const ours = container("gey-main");
+
+	it.each<
+		[string, PortOwner, ContainerRuntimeName | undefined, PortOccupantAction]
+	>([
+		["reuses this project's container", ours, undefined, "reuse"],
+		["fails on a foreign one", container("gey-other"), undefined, "fail"],
+		[
+			"refuses ours on the other runtime",
+			container("gey-main", "docker"),
+			"apple",
+			"fail",
+		],
+		[
+			"reuses ours on the selected runtime",
+			container("gey-main", "apple"),
+			"apple",
+			"reuse",
+		],
+		[
+			"kills a process under the root",
+			processIn("/repo/web"),
+			"docker",
+			"kill",
+		],
+		["kills one in the root itself", processIn("/repo"), "docker", "kill"],
+		[
+			"kills one in a `..name` folder",
+			processIn("/repo/..web"),
+			"docker",
+			"kill",
+		],
+		["fails on another repo's", processIn("/elsewhere"), "docker", "fail"],
+		["fails on the parent's", processIn("/"), "docker", "fail"],
+		[
+			"fails on a neighbour sharing the prefix",
+			processIn("/repo-other/app"),
+			"docker",
+			"fail",
+		],
+	])("%s", (_, owner, runtime, action) => {
+		expect(classifyPortOccupant(owner, { ...run, runtime })).toBe(action);
 	});
 
 	it("reuses an integration stack's container under its shortened project name", () => {
-		// The Supabase CLI cuts project ids at 40 characters; a worktree's
-		// project name is often longer, and reading its stack as foreign
-		// shifts every port on each warm start.
+		// The Supabase CLI cuts project ids at 40 characters; reading the stack
+		// as foreign would shift every port on each warm start.
 		const projectName = "myproject-t3code-e92a078e-t3code-e92a078e";
 		const stackName = externalStackProjectName(projectName);
 		expect(stackName.length).toBeLessThanOrEqual(40);
 		expect(stackName).not.toBe(externalStackProjectName(`${projectName}-ci`));
 		expect(
-			classifyPortOccupant(
-				{
-					kind: "container",
-					container: {
-						id: "abc",
-						name: `supabase_db_${stackName}`,
-						composeProject: stackName,
-					},
-				},
-				{ root: "/repo", projectName },
-			),
+			classifyPortOccupant(container(stackName), {
+				root: "/repo",
+				projectName,
+			}),
 		).toBe("reuse");
 	});
 
-	it("fails on a foreign container", () => {
-		expect(
-			classifyPortOccupant(
-				{
-					kind: "container",
-					container: {
-						id: "abc",
-						name: "other-postgres-1",
-						composeProject: "gey-other",
-					},
-				},
-				{ root: "/repo", projectName: "gey-main" },
-			),
-		).toBe("fail");
-	});
+	it("does not take a checkout inside the root for ours", () => {
+		const root = tempDir("buncargo-nested-");
+		mkdirSync(join(root, "worktrees/x"), { recursive: true });
+		writeFileSync(join(root, "worktrees/x/.git"), "gitdir: elsewhere");
+		mkdirSync(join(root, "vendor/tool/.git"), { recursive: true });
+		const classify = (cwd: string) =>
+			classifyPortOccupant(processIn(join(root, cwd)), { ...run, root });
 
-	it("refuses to reuse this project's container on the other runtime", () => {
-		expect(
-			classifyPortOccupant(
-				{
-					kind: "container",
-					container: {
-						id: "abc",
-						name: "gey-postgres-1",
-						composeProject: "gey-main",
-						runtime: "docker",
-					},
-				},
-				{ root: "/repo", projectName: "gey-main", runtime: "apple" },
-			),
-		).toBe("fail");
-	});
-
-	it("still reuses this project's container on the selected runtime", () => {
-		expect(
-			classifyPortOccupant(
-				{
-					kind: "container",
-					container: {
-						id: "abc",
-						name: "gey-postgres-1",
-						composeProject: "gey-main",
-						runtime: "apple",
-					},
-				},
-				{ root: "/repo", projectName: "gey-main", runtime: "apple" },
-			),
-		).toBe("reuse");
-	});
-
-	it("kills an orphan whose cwd is under this repo", () => {
-		expect(
-			classifyPortOccupant(
-				{ kind: "process", pids: [12], command: "vite", cwd: "/repo/apps/web" },
-				{ root: "/repo", projectName: "gey-main" },
-			),
-		).toBe("kill");
-	});
-
-	it("fails on a process from another repo", () => {
-		expect(
-			classifyPortOccupant(
-				{ kind: "process", pids: [12], command: "vite", cwd: "/elsewhere" },
-				{ root: "/repo", projectName: "gey-main" },
-			),
-		).toBe("fail");
+		expect(classify("worktrees/x")).toBe("fail");
+		expect(classify("worktrees/x/apps/web")).toBe("fail");
+		expect(classify("vendor/tool/bin")).toBe("fail");
+		expect(classify("worktrees")).toBe("kill");
 	});
 });
 
 describe("formatPortOwner", () => {
 	it("closes the parenthesis a process name cut at 15 characters left open", () => {
 		// Linux's comm for `next-server (v16.4.5)`.
-		expect(
-			formatPortOwner(27100, {
-				kind: "process",
-				pids: [1865948],
-				command: "next-server (v1",
-				cwd: "/repo/apps/backend",
-			}),
-		).toBe(
-			"port 27100 held by process 1865948 (next-server (v1…)) in /repo/apps/backend",
+		const cut = { ...processIn("/repo/web"), command: "next-server (v1" };
+		expect(formatPortOwner(27100, cut)).toBe(
+			"port 27100 held by process 12 (next-server (v1…)) in /repo/web",
 		);
-		expect(
-			formatPortOwner(5173, {
-				kind: "process",
-				pids: [7],
-				command: "node (a)",
-			}),
-		).toBe("port 5173 held by process 7 (node (a))");
-	});
-
-	it("names a container and compose project", () => {
-		expect(
-			formatPortOwner(5173, {
-				kind: "container",
-				container: {
-					id: "abc",
-					name: "gey-other-platform-1",
-					composeProject: "gey-other",
-				},
-			}),
-		).toBe(
-			"port 5173 held by container gey-other-platform-1 (project gey-other)",
+		const whole = {
+			...processIn("/repo"),
+			command: "node (a)",
+			cwd: undefined,
+		};
+		expect(formatPortOwner(5173, whole)).toBe(
+			"port 5173 held by process 12 (node (a))",
 		);
 	});
 
-	it("does not name the runtime when it is the one in use", () => {
+	it("names a container and its project, and no runtime when it is the one in use", () => {
+		const message = "port 5173 held by container web-1 (project shop)";
+		expect(formatPortOwner(5173, container("shop"))).toBe(message);
 		expect(
-			formatPortOwner(
-				5173,
-				{
-					kind: "container",
-					container: {
-						id: "abc",
-						name: "gey-other-platform-1",
-						composeProject: "gey-other",
-						runtime: "docker",
-					},
-				},
-				{ runtime: "docker" },
-			),
-		).toBe(
-			"port 5173 held by container gey-other-platform-1 (project gey-other)",
-		);
+			formatPortOwner(5173, container("shop", "docker"), { runtime: "docker" }),
+		).toBe(message);
 	});
 
-	it("names the other runtime and how to stop it", () => {
-		const message = formatPortOwner(
-			13233,
-			{
-				kind: "container",
-				container: {
-					id: "abc",
-					name: "playground-postgres-1",
-					composeProject: "playground",
-					runtime: "docker",
-				},
-			},
-			{ runtime: "apple" },
-		);
-		expect(message).toContain("held by container playground-postgres-1");
-		expect(message).toContain("running on Docker");
-		expect(message).toContain("configured for Apple container");
-		expect(message).toContain("buncargo dev --down --runtime=docker");
-	});
-
-	it("reads correctly when the holder is Apple, whose name is not an adjective", () => {
-		const message = formatPortOwner(
-			13333,
-			{
-				kind: "container",
-				container: {
-					id: "abc",
-					name: "playground-postgres",
-					composeProject: "playground",
-					runtime: "apple",
-				},
-			},
-			{ runtime: "docker" },
-		);
-		expect(message).toContain("running on Apple container while");
-		expect(message).not.toContain("Apple container container");
-		expect(message).toContain("buncargo dev --down --runtime=apple");
-	});
+	it.each([
+		["docker", "Docker", "apple", "Apple container"],
+		["apple", "Apple container", "docker", "Docker"],
+	] as const)(
+		"names %s, the other runtime, and how to stop it",
+		(holder, holderName, selected, selectedName) => {
+			expect(
+				formatPortOwner(5173, container("shop", holder), { runtime: selected }),
+			).toStartWith(
+				`port 5173 held by container web-1 (project shop), running on ${holderName} while this project is configured for ${selectedName}. Stop it with \`buncargo dev --down --runtime=${holder}\``,
+			);
+		},
+	);
 });
 
 describe("stale stacks of this checkout", () => {
@@ -312,40 +240,6 @@ describe("signalProcessTree", () => {
 			timeoutMs: 2_000,
 		});
 	});
-});
-
-it("does not classify a neighboring checkout sharing a prefix as ours", () => {
-	expect(
-		classifyPortOccupant(
-			{ kind: "process", pids: [123], cwd: "/repo-other/app" },
-			{ root: "/repo", projectName: "demo" },
-		),
-	).toBe("fail");
-	expect(
-		classifyPortOccupant(
-			{ kind: "process", pids: [123], cwd: "/repo/app" },
-			{ root: "/repo", projectName: "demo" },
-		),
-	).toBe("kill");
-});
-
-it("does not classify a worktree checked out inside the root as ours", () => {
-	const checkouts = new Set(["/repo/.claude/worktrees/x", "/repo/vendor/tool"]);
-	const classify = (cwd: string) =>
-		classifyPortOccupant(
-			{ kind: "process", pids: [123], cwd },
-			{
-				root: "/repo",
-				projectName: "demo",
-				isCheckoutRoot: (dir) => checkouts.has(dir),
-			},
-		);
-	expect(classify("/repo/.claude/worktrees/x")).toBe("fail");
-	expect(classify("/repo/.claude/worktrees/x/apps/web")).toBe("fail");
-	expect(classify("/repo/vendor/tool/bin")).toBe("fail");
-	expect(classify("/repo/.claude/worktrees")).toBe("kill");
-	expect(classify("/repo/apps/web")).toBe("kill");
-	expect(classify("/repo")).toBe("kill");
 });
 
 describe("killPortOwner", () => {
@@ -477,7 +371,7 @@ describe("bind probe", () => {
 		expect(getProcessOnPort(port)).toBeNull();
 	});
 
-	it("reads a held port's process through both snapshots", async () => {
+	it("reads a held port's process through the synchronous snapshot", () => {
 		const held = Bun.listen({
 			hostname: "127.0.0.1",
 			port: 0,
@@ -485,30 +379,15 @@ describe("bind probe", () => {
 		});
 		try {
 			const options = { ports: [held.port], skipContainers: true };
-			const holder = { kind: "process", pids: [process.pid] };
-			expect(createPortOwnerSnapshot(options).owner(held.port)).toMatchObject(
-				holder,
-			);
-			const asyncSnap = await createPortOwnerSnapshotAsync(options);
-			expect(asyncSnap.owner(held.port)).toMatchObject(holder);
+			expect(createPortOwnerSnapshot(options).owner(held.port)).toMatchObject({
+				kind: "process",
+				pids: [process.pid],
+			});
 		} finally {
 			held.stop(true);
 		}
 	});
 });
-
-/** A clock that jumps ahead instead of waiting. */
-function steppedClock(): Clock {
-	let at = 0;
-	return {
-		now: () => at,
-		setTimer(fire, ms) {
-			at += ms;
-			queueMicrotask(fire);
-			return () => {};
-		},
-	};
-}
 
 describe("waitForPortsReleased", () => {
 	it("returns at once when every port binds", async () => {

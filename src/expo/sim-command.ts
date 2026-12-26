@@ -1,9 +1,10 @@
 import { getErrorMessage } from "hanzio";
-import { defineCommand, runCommand } from "../cli/command-spec";
+import { defineCommand, RUN_FLAGS, runCommand } from "../cli/command-spec";
 import * as log from "../cli/log";
 import { findMonorepoRoot } from "../core/ports";
 import {
 	findRunsByRoot,
+	isAppDown,
 	type RunAppEntry,
 	type RunEntry,
 } from "../core/run-registry";
@@ -11,13 +12,8 @@ import type { ExpoAppIdentity } from "./app-identity";
 import { openExpoSimulator } from "./simulator";
 
 /**
- * `buncargo expo sim [<app>]`: this checkout's Expo app, in its own iOS simulator.
- *
- * Like `stop`, everything comes from the run registry: the Metro port, the
- * deep-link scheme and the source simulator were resolved when the run was
- * published, so this loads no config and is what the menu bar's phone button
- * runs. Each checkout gets a simulator device named after it, cloned from the
- * one the user already works in, so two worktrees show side by side.
+ * `buncargo expo sim [<app>]`: loads no config, only the run registry, as the
+ * menu bar's phone button runs it for any checkout.
  */
 
 /** What the Expo integration recorded on an app's row, or nothing for another app. */
@@ -45,11 +41,7 @@ const simCommand = defineCommand({
 				value: "<path>",
 				description: "Checkout whose run to open (default: this one)",
 			},
-			run: {
-				kind: "string",
-				value: "<session>",
-				description: "One run session from buncargo runs",
-			},
+			run: RUN_FLAGS.run,
 		},
 		args: [
 			{
@@ -115,7 +107,7 @@ async function openSimulator(
 	}
 
 	const { run, app, expo } = candidates[0];
-	if (app.status === "stopped" || app.status === "failed") {
+	if (isAppDown(app.status)) {
 		log.error(`${app.name} is ${app.status}; nothing is serving Metro.`);
 		return SIM_EXIT.notFound;
 	}

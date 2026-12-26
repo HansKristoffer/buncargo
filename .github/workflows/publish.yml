@@ -1,14 +1,8 @@
-# Called by release.yml after Release Please has bumped package.json and tagged
-# the commit; the dispatch is the escape hatch for republishing by hand.
-# Publication consumes the exact tarball built and verified in `candidate`; no
-# version mutation or rebuild happens afterward. CI already ran lint, tests and
-# tarball verification across OS/Bun cells for the PR and for the merge, so the
-# release commit (package.json + CHANGELOG.md) is not re-verified on a matrix.
-#
-# release.yml calls this twice: `stage: candidate` (the tarball, the test
-# shards and the Docker contracts, side by side) alongside the relay deploy,
-# then `stage: publish` once the deploy gate passes. Both calls share one run,
-# so the publish stage downloads the candidate's artifact by name.
+# Called by release.yml, twice in one run: `stage: candidate` alongside the relay
+# deploy, then `stage: publish`, which uploads the candidate's exact tarball. The
+# dispatch republishes by hand. The tests and Docker contracts run again here
+# because release.yml does not wait for main's CI and an npm publish cannot be
+# undone.
 name: Publish to npm
 
 on:
@@ -46,9 +40,6 @@ jobs:
           bun run lint
           bun run build
           bun run verify:package
-      - name: Record candidate commit and version
-        run: |
-          node -p 'JSON.stringify({ commit: process.env.GITHUB_SHA, version: require("./package.json").version })' > .buncargo/artifacts/candidate.json
       - uses: actions/upload-artifact@v4
         with:
           name: npm-candidate-${{ github.sha }}

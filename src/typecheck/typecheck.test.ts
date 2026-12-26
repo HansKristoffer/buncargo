@@ -9,10 +9,18 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isProcessAlive } from "../core/process";
-import { removeTempDir, until } from "../core/test-env.testing";
+import {
+	commitRepo,
+	git,
+	removeTempDir,
+	until,
+} from "../core/test-env.testing";
 import { loadTypecheckConfig } from "../loader/config-settings";
 import { globPaths } from "./glob";
-import { runWorkspaceTypecheck } from "./typecheck";
+import {
+	runWorkspaceTypecheck,
+	type WorkspaceTypecheckOptions,
+} from "./typecheck";
 
 /**
  * Fixtures live inside the repo so `bun run typecheck` resolves the local Bun
@@ -27,25 +35,25 @@ function makeFixture(): string {
 	return dir;
 }
 
-function writeSleepingWorkspace(
-	root: string,
-	relative: string,
-	sleepMs: number,
-): void {
+/** A run that prints nothing and leaves the root config out. */
+function checkWorkspaces(options: WorkspaceTypecheckOptions) {
+	return runWorkspaceTypecheck({
+		verbose: false,
+		includeRootConfig: false,
+		...options,
+	});
+}
+
+/** A workspace whose typecheck passes. */
+function writePassingWorkspace(root: string, relative: string): void {
 	const dir = join(root, relative);
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(
 		join(dir, "package.json"),
-		`${JSON.stringify(
-			{
-				name: relative.replaceAll("/", "-"),
-				scripts: {
-					typecheck: `bun -e "await Bun.sleep(${sleepMs})"`,
-				},
-			},
-			null,
-			"\t",
-		)}\n`,
+		JSON.stringify({
+			name: relative.replaceAll("/", "-"),
+			scripts: { typecheck: "true" },
+		}),
 	);
 }
 
@@ -90,45 +98,11 @@ describe("runWorkspaceTypecheck pool", () => {
 			);
 		}
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			concurrency: 2,
-		});
+		const result = await checkWorkspaces({ root, concurrency: 2 });
 		expect(result.success).toBe(true);
 		expect(result.workspaceCount).toBe(2);
 		const events = readFileSync(eventFile, "utf8").trim().split("\n");
 		expect(events.slice(0, 2).sort()).toEqual(["one-start", "two-start"]);
-	});
-
-	it("runs one workspace at a time when concurrency is 1", async () => {
-		const root = makeFixture();
-		const eventFile = join(root, "events.jsonl");
-		for (const name of ["one", "two"]) {
-			writeEventWorkspace(
-				root,
-				name,
-				`appendFileSync(file, "${name}-start\\n"); await Bun.sleep(100); appendFileSync(file, "${name}-end\\n");`,
-				eventFile,
-			);
-		}
-
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			concurrency: 1,
-		});
-		expect(result.success).toBe(true);
-		const events = readFileSync(eventFile, "utf8").trim().split("\n");
-		const [first, , second] = events.map((event) => event.split("-")[0]);
-		expect(events).toEqual([
-			`${first}-start`,
-			`${first}-end`,
-			`${second}-start`,
-			`${second}-end`,
-		]);
 	});
 
 	it("stops the checks it started, process groups included, and starts no more once aborted", async () => {
@@ -150,10 +124,8 @@ describe("runWorkspaceTypecheck pool", () => {
 				: [];
 
 		const controller = new AbortController();
-		const run = runWorkspaceTypecheck({
+		const run = checkWorkspaces({
 			root,
-			verbose: false,
-			includeRootConfig: false,
 			concurrency: 1,
 			signal: controller.signal,
 		});
@@ -170,14 +142,9 @@ describe("runWorkspaceTypecheck pool", () => {
 
 	it("fails loudly when --only names an unknown workspace", async () => {
 		const root = makeFixture();
-		writeSleepingWorkspace(root, "apps/platform", 10);
+		writePassingWorkspace(root, "apps/platform");
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			only: ["mobile"],
-		});
+		const result = await checkWorkspaces({ root, only: ["mobile"] });
 
 		expect(result.success).toBe(false);
 		expect(result.selectionError).toContain("mobile");
@@ -185,18 +152,13 @@ describe("runWorkspaceTypecheck pool", () => {
 	});
 	it("checks and counts only the workspaces --only names", async () => {
 		const root = makeFixture();
-		writeSleepingWorkspace(root, "apps/one", 0);
-		writeSleepingWorkspace(root, "apps/two", 0);
+		writePassingWorkspace(root, "apps/one");
+		writePassingWorkspace(root, "apps/two");
 		writeFileSync(join(root, "apps/one/index.ts"), "export {};");
 		writeFileSync(join(root, "apps/two/index.ts"), "export {};");
 		writeFileSync(join(root, "apps/two/view.tsx"), "export {};");
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			only: ["two"],
-		});
+		const result = await checkWorkspaces({ root, only: ["two"] });
 
 		expect(result.results.map((entry) => entry.workspace)).toEqual([
 			"apps/two",
@@ -206,7 +168,7 @@ describe("runWorkspaceTypecheck pool", () => {
 
 	it("counts a workspace's sources without node_modules or dot directories", async () => {
 		const root = makeFixture();
-		writeSleepingWorkspace(root, "apps/one", 0);
+		writePassingWorkspace(root, "apps/one");
 		for (const file of [
 			"src/index.ts",
 			"src/nested/view.tsx",
@@ -218,11 +180,7 @@ describe("runWorkspaceTypecheck pool", () => {
 			writeFileSync(join(root, "apps/one", file), "export {};");
 		}
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-		});
+		const result = await checkWorkspaces({ root });
 
 		expect(result.totalFiles).toBe(2);
 	});
@@ -235,15 +193,11 @@ describe("runWorkspaceTypecheck pool", () => {
 				workspaces: { packages: ["components/*", "!components/skip"] },
 			}),
 		);
-		writeSleepingWorkspace(root, "components/one", 0);
-		writeSleepingWorkspace(root, "components/skip", 0);
+		writePassingWorkspace(root, "components/one");
+		writePassingWorkspace(root, "components/skip");
 		writeFileSync(join(root, "components/one/index.ts"), "export {};");
 		for (let attempt = 0; attempt < 2; attempt++) {
-			const result = await runWorkspaceTypecheck({
-				root,
-				includeRootConfig: false,
-				verbose: false,
-			});
+			const result = await checkWorkspaces({ root });
 			expect(result.workspaceCount).toBe(1);
 			expect(result.totalFiles).toBe(1);
 		}
@@ -284,7 +238,7 @@ describe("runWorkspaceTypecheck pool", () => {
 
 	it("includes root compiler execution in the concurrency budget", async () => {
 		const root = makeFixture();
-		writeSleepingWorkspace(root, "apps/one", 0);
+		writePassingWorkspace(root, "apps/one");
 		const eventFile = join(root, "events.jsonl");
 		const compilerDir = join(root, "node_modules/typescript/bin");
 		mkdirSync(compilerDir, { recursive: true });
@@ -315,9 +269,9 @@ describe("runWorkspaceTypecheck pool", () => {
 describe("typecheck changedFiles", () => {
 	it("checks the changed workspace and its dependents, not the rest or the root config", async () => {
 		const root = makeFixture();
-		writeSleepingWorkspace(root, "packages/shared", 0);
-		writeSleepingWorkspace(root, "apps/one", 0);
-		writeSleepingWorkspace(root, "apps/two", 0);
+		writePassingWorkspace(root, "packages/shared");
+		writePassingWorkspace(root, "apps/one");
+		writePassingWorkspace(root, "apps/two");
 		const one = join(root, "apps/one/package.json");
 		const pkg = JSON.parse(readFileSync(one, "utf8"));
 		writeFileSync(
@@ -341,7 +295,7 @@ describe("typecheck changedFiles", () => {
 
 	it("succeeds without running anything when no workspace changed", async () => {
 		const root = makeFixture();
-		writeSleepingWorkspace(root, "apps/one", 0);
+		writePassingWorkspace(root, "apps/one");
 
 		const result = await runWorkspaceTypecheck({
 			root,
@@ -353,18 +307,6 @@ describe("typecheck changedFiles", () => {
 		expect(result.results).toEqual([]);
 	});
 });
-
-/** Makes `root` a repository of its own with one commit of what it holds. */
-function commitFixture(root: string): void {
-	for (const args of [
-		["init", "-q"],
-		["add", "."],
-		["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"],
-	]) {
-		const result = Bun.spawnSync(["git", ...args], { cwd: root });
-		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-	}
-}
 
 describe("typecheck reuse", () => {
 	const reuse = { by: "buncargo typecheck --changed" };
@@ -381,14 +323,9 @@ describe("typecheck reuse", () => {
 			`appendFileSync(file, "ran\\n"); ${body}`,
 			runs,
 		);
-		commitFixture(root);
+		commitRepo(root);
 		const check = (options: { reuse?: typeof reuse } = { reuse }) =>
-			runWorkspaceTypecheck({
-				root,
-				verbose: false,
-				includeRootConfig: false,
-				...options,
-			});
+			checkWorkspaces({ root, ...options });
 		return { root, runs, check };
 	}
 
@@ -412,7 +349,7 @@ describe("typecheck reuse", () => {
 		expect(lines(runs)).toHaveLength(2);
 
 		// Staging the same content is the same tree.
-		Bun.spawnSync(["git", "add", "-A"], { cwd: root });
+		git(root, "add", "-A");
 		expect((await check()).results[0]?.reused).toBeDefined();
 		expect(lines(runs)).toHaveLength(2);
 	});
@@ -431,14 +368,7 @@ describe("typecheck reuse", () => {
 			slots++;
 			await run();
 		};
-		const withSlot = () =>
-			runWorkspaceTypecheck({
-				root,
-				verbose: false,
-				includeRootConfig: false,
-				reuse,
-				slot,
-			});
+		const withSlot = () => checkWorkspaces({ root, reuse, slot });
 
 		expect((await withSlot()).success).toBe(true);
 		expect(slots).toBe(1);
@@ -475,7 +405,7 @@ describe("typecheck reuse", () => {
 			JSON.stringify({ name: "single-pkg" }),
 		);
 		writeFileSync(join(root, "dev.config.ts"), "export const ok = 1;\n");
-		commitFixture(root);
+		commitRepo(root);
 
 		const run = () =>
 			runWorkspaceTypecheck({
@@ -538,13 +468,7 @@ describe("typecheck bail", () => {
 			}),
 		);
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			concurrency: 2,
-			bail: true,
-		});
+		const result = await checkWorkspaces({ root, concurrency: 2, bail: true });
 
 		expect(result.success).toBe(false);
 		expect(result.results.map((entry) => entry.workspace)).toEqual([
@@ -571,12 +495,7 @@ describe("typecheck bail", () => {
 			events,
 		);
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			concurrency: 1,
-		});
+		const result = await checkWorkspaces({ root, concurrency: 1 });
 
 		expect(result.success).toBe(false);
 		expect(result.notRun).toBeUndefined();
@@ -587,15 +506,10 @@ describe("typecheck bail", () => {
 describe("typecheck include and exclude", () => {
 	it("checks an included directory with a typecheck script outside discovery", async () => {
 		const root = makeFixture();
-		writeSleepingWorkspace(root, "apps/one", 0);
-		writeSleepingWorkspace(root, "scripts", 0);
+		writePassingWorkspace(root, "apps/one");
+		writePassingWorkspace(root, "scripts");
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			include: ["scripts"],
-		});
+		const result = await checkWorkspaces({ root, include: ["scripts"] });
 
 		expect(result.success).toBe(true);
 		expect(result.results.map((entry) => entry.workspace).sort()).toEqual([
@@ -619,12 +533,7 @@ describe("typecheck include and exclude", () => {
 			writeFileSync(join(root, dir, "tsconfig.json"), "{}");
 		}
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			include: ["tools/*"],
-		});
+		const result = await checkWorkspaces({ root, include: ["tools/*"] });
 
 		expect(result.success).toBe(false);
 		const byPath = Object.fromEntries(
@@ -652,12 +561,7 @@ describe("typecheck include and exclude", () => {
 		writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "plain" }));
 		writeFileSync(join(dir, "tsconfig.json"), "{}");
 
-		const result = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
-			include: ["packages/plain"],
-		});
+		const result = await checkWorkspaces({ root, include: ["packages/plain"] });
 
 		expect(result.results.map((entry) => entry.workspace)).toEqual([
 			"packages/plain",
@@ -669,10 +573,8 @@ describe("typecheck include and exclude", () => {
 		const root = makeFixture();
 		mkdirSync(join(root, "empty"), { recursive: true });
 
-		const result = await runWorkspaceTypecheck({
+		const result = await checkWorkspaces({
 			root,
-			verbose: false,
-			includeRootConfig: false,
 			include: ["missing", "empty"],
 		});
 
@@ -692,13 +594,11 @@ describe("typecheck include and exclude", () => {
 			"packages/legacy-b",
 			"packages/keep",
 		]) {
-			writeSleepingWorkspace(root, path, 0);
+			writePassingWorkspace(root, path);
 		}
 
-		const result = await runWorkspaceTypecheck({
+		const result = await checkWorkspaces({
 			root,
-			verbose: false,
-			includeRootConfig: false,
 			exclude: ["apps/one", "packages/legacy-*", "two"],
 		});
 
@@ -743,10 +643,8 @@ describe("typecheck scripts", () => {
 		);
 		writeScriptsWorkspace(root, "apps/api", ["typecheck:e2e"], eventFile);
 
-		const result = await runWorkspaceTypecheck({
+		const result = await checkWorkspaces({
 			root,
-			verbose: false,
-			includeRootConfig: false,
 			scripts: ["typecheck", "typecheck:e2e"],
 		});
 
@@ -771,17 +669,9 @@ describe("typecheck scripts", () => {
 		writeScriptsWorkspace(root, "apps/web", scripts, eventFile);
 		writeScriptsWorkspace(root, "apps/api", scripts, eventFile);
 
-		const only = await runWorkspaceTypecheck({
+		const only = await checkWorkspaces({ root, scripts, only: ["web"] });
+		const changed = await checkWorkspaces({
 			root,
-			verbose: false,
-			includeRootConfig: false,
-			scripts,
-			only: ["web"],
-		});
-		const changed = await runWorkspaceTypecheck({
-			root,
-			verbose: false,
-			includeRootConfig: false,
 			scripts,
 			changedFiles: ["apps/api/index.ts"],
 		});

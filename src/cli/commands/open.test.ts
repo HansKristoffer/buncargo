@@ -1,12 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { CliError } from "../errors";
-import {
-	findTarget,
-	openTargets,
-	resolveTarget,
-	urlJson,
-	urlOutput,
-} from "./open";
+import { openTargets, resolveTarget, urlJson, urlOutput } from "./open";
 
 it("names every URL once: apps, then captures, then labels", () => {
 	const targets = openTargets(
@@ -34,10 +28,9 @@ it("names every URL once: apps, then captures, then labels", () => {
 		previewUrl: "https://s.myshopify.com/admin/oauth",
 		"Shopify admin": "https://admin.shopify.com/store/s/apps/abc",
 	});
-	expect(findTarget(targets, "shopify admin")).toBe(
-		"https://admin.shopify.com/store/s/apps/abc",
-	);
-	expect(findTarget(targets, "nope")).toBeUndefined();
+	expect(
+		resolveTarget({ services: {} }, targets, "shopify admin", "open"),
+	).toBe("Shopify admin");
 });
 
 // The TUI's `o` makes the same call: a run with no named hosts serving opens
@@ -103,9 +96,7 @@ describe("services", () => {
 			connectionUrls: true,
 			urlHostSet: false,
 		});
-		expect(resolveTarget(env, targets, "upstash", "url")).toBe(
-			"http://localhost:8079",
-		);
+		expect(resolveTarget(env, targets, "upstash", "url")).toBe("upstash");
 		const refusal = (name: string, command: "url" | "open") => {
 			try {
 				resolveTarget(
@@ -233,6 +224,38 @@ describe("url with BUNCARGO_URL_HOST", () => {
 			web: "http://localhost:5173",
 		});
 	});
+
+	it("builds UrlJson for all targets and for a single target with warnings", () => {
+		const all = urlJson(env, { name: undefined, local: false }, urlHost);
+		expect(all.version).toBe(1);
+		expect(all.name).toBeUndefined();
+		expect(all.url).toBeUndefined();
+		expect(all.urls).toEqual({
+			api: "http://worker.ts.net:3000",
+			postgres: "postgresql://postgres:postgres@localhost:5432/app",
+		});
+		expect(all.loopbackUrls).toEqual({
+			api: "http://localhost:3000",
+			postgres: "postgresql://postgres:postgres@localhost:5432/app",
+		});
+		expect(all.warnings).toHaveLength(1);
+		expect(all.warnings[0]).toContain("Plain HTTP on a remote host");
+
+		const single = urlJson(env, { name: "API", local: true }, urlHost);
+		expect(single).toEqual({
+			version: 1,
+			name: "api",
+			url: "http://localhost:3000",
+			loopbackUrl: "http://localhost:3000",
+			urls: { api: "http://localhost:3000" },
+			loopbackUrls: { api: "http://localhost:3000" },
+			warnings: [],
+		});
+
+		const remoteSingle = urlJson(env, { name: "api", local: false }, urlHost);
+		expect(remoteSingle.url).toBe("http://worker.ts.net:3000");
+		expect(remoteSingle.loopbackUrl).toBe("http://localhost:3000");
+	});
 });
 
 // `firebase({ inspectFunctions })` describes where a debugger attaches as
@@ -265,53 +288,4 @@ it("lists a labelled host:port for `url`, never for `open`", () => {
 	expect(
 		openTargets(env, { connectionUrls: false, urlHostSet: false }),
 	).toEqual({ firebase: "http://localhost:4100" });
-});
-
-it("builds UrlJson for all targets and for a single target with warnings", () => {
-	const env = {
-		apps: { api: {} },
-		services: { postgres: {} },
-		urls: {
-			api: "http://worker.ts.net:3000",
-			postgres: "postgresql://postgres:postgres@localhost:5432/app",
-		},
-		loopbackUrls: { api: "http://localhost:3000" },
-		publicUrls: {},
-		captured: {},
-		details: () => ({}),
-	};
-
-	const all = urlJson(env, { name: undefined, local: false }, "worker.ts.net");
-	expect(all.version).toBe(1);
-	expect(all.name).toBeUndefined();
-	expect(all.url).toBeUndefined();
-	expect(all.urls).toEqual({
-		api: "http://worker.ts.net:3000",
-		postgres: "postgresql://postgres:postgres@localhost:5432/app",
-	});
-	expect(all.loopbackUrls).toEqual({
-		api: "http://localhost:3000",
-		postgres: "postgresql://postgres:postgres@localhost:5432/app",
-	});
-	expect(all.warnings).toHaveLength(1);
-	expect(all.warnings[0]).toContain("Plain HTTP on a remote host");
-
-	const single = urlJson(env, { name: "API", local: true }, "worker.ts.net");
-	expect(single).toEqual({
-		version: 1,
-		name: "api",
-		url: "http://localhost:3000",
-		loopbackUrl: "http://localhost:3000",
-		urls: { api: "http://localhost:3000" },
-		loopbackUrls: { api: "http://localhost:3000" },
-		warnings: [],
-	});
-
-	const remoteSingle = urlJson(
-		env,
-		{ name: "api", local: false },
-		"worker.ts.net",
-	);
-	expect(remoteSingle.url).toBe("http://worker.ts.net:3000");
-	expect(remoteSingle.loopbackUrl).toBe("http://localhost:3000");
 });

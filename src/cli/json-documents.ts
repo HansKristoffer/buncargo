@@ -1,5 +1,7 @@
+import type { GcPlan } from "../container-runtime/gc";
 import type { CheckSlotStatus } from "../core/check-slots";
 import type { FileState } from "../core/checkout-files/sync";
+import type { TempDirItem } from "../core/checkout-temp-dirs";
 import type { LeaseEntry } from "../core/leases";
 import type { StrayLoopbackUrl } from "../core/loopback-env";
 import type { RemovalRecord, RunStopRecord } from "../core/removal-log";
@@ -26,6 +28,20 @@ import type { RunFailure } from "./run-failure";
  * them, so a removed or renamed key is a breaking change; each command builds
  * its document with `satisfies` so the two cannot drift apart.
  */
+
+/** One app or service of a run, and where it answers. */
+interface EndpointJson {
+	name: string;
+	status: string;
+	url: string | null;
+	loopbackUrl: string | null;
+}
+
+export interface LogLineJson {
+	app: string;
+	time: string;
+	text: string;
+}
 
 /** `buncargo wait --seed --json`: how the wait for the run's seed ended. */
 export interface WaitSeedJson {
@@ -84,18 +100,8 @@ export interface DetachedResultJson {
 	pid: number;
 	/** The run's own output. */
 	log: string;
-	apps: {
-		name: string;
-		status: string;
-		url: string | null;
-		loopbackUrl: string | null;
-	}[];
-	services: {
-		name: string;
-		status: string;
-		url: string | null;
-		loopbackUrl: string | null;
-	}[];
+	apps: EndpointJson[];
+	services: EndpointJson[];
 	/** Port offset allocated for the run; null when unavailable. */
 	portOffset: number | null;
 	/** Active profile name, when one was selected. */
@@ -200,7 +206,7 @@ export interface StatusJson {
 	tunnels: { name: string; publicUrl: string }[];
 	recentStops: (RemovalRecord & { description: string })[];
 	/** Recent error lines from the latest run's app logs (omitted with `--fast` or when empty). */
-	recentErrors?: { app: string; time: string; text: string }[];
+	recentErrors?: LogLineJson[];
 	/** `buncargo env set` keys; names only. */
 	envOverrides: string[];
 	/** Cross-repo links declared in config, with live target and status. */
@@ -321,13 +327,10 @@ export interface EnvJson {
 	/** Live cross-repo links (`null` when not running, ambiguous or disabled). */
 	links: Record<string, ResolvedLink | null>;
 	details: Record<string, unknown>;
-	hosts: {
-		active: boolean;
-		mode: HostsRuntime["mode"];
-		tld: string;
-		plan: HostsRuntime["plan"];
-		tailscaleUrls: Record<string, string>;
-	} | null;
+	hosts: Pick<
+		HostsRuntime,
+		"active" | "mode" | "tld" | "plan" | "tailscaleUrls"
+	> | null;
 	/** What `exec`, tasks and the apps are given, without their secrets. */
 	vars: Record<string, string>;
 	/** `buncargo env set` keys, already applied to `vars`. */
@@ -366,12 +369,7 @@ export interface CheckPlanJson {
 /** `buncargo gc --json`: orphaned stacks, volumes and stale port claims cleaned or planned. */
 export interface GcJson {
 	dryRun: boolean;
-	stacks: {
-		projectName: string;
-		root: string;
-		runtime: string;
-		reason: string;
-	}[];
+	stacks: GcPlan["stacks"];
 	volumes: {
 		name: string;
 		project: string;
@@ -380,13 +378,7 @@ export interface GcJson {
 		reason: string;
 		removed: boolean;
 	}[];
-	claims: {
-		key: string;
-		root: string;
-		projectName: string;
-		offset: number;
-		reason: string;
-	}[];
+	claims: GcPlan["claims"];
 	skippedVolumes: number;
 	/**
 	 * Deleted checkouts' temp folders an integration marked as theirs
@@ -394,13 +386,7 @@ export interface GcJson {
 	 * false with `--dry-run`, and for one that could not be removed, which
 	 * `failed` names too.
 	 */
-	tempDirs: {
-		path: string;
-		owner: string;
-		root: string;
-		reason: string;
-		removed: boolean;
-	}[];
+	tempDirs: Omit<TempDirItem, "error">[];
 	failed: { target: string; error: string }[];
 }
 
@@ -410,7 +396,7 @@ export interface LogsJson {
 	root: string;
 	dir: string;
 	app: string | null;
-	lines: { app: string; time: string; text: string }[];
+	lines: LogLineJson[];
 }
 
 /** `buncargo logs --json` when logs cannot be read or arguments are invalid. */
@@ -482,8 +468,7 @@ export interface StartJson {
 	mode: "live" | "fresh";
 	pid: number | null;
 	profile?: string;
-	apps: {
-		name: string;
+	apps: (EndpointJson & {
 		outcome:
 			| "started"
 			| "already-running"
@@ -491,13 +476,10 @@ export interface StartJson {
 			| "failed"
 			| "not-found"
 			| "refused";
-		status: string;
-		url: string | null;
-		loopbackUrl: string | null;
 		message?: string;
 		hints?: string[];
 		wait?: RestartResultJson["wait"];
-	}[];
+	})[];
 	failures?: RunFailure[];
 }
 

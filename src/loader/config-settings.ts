@@ -1,16 +1,16 @@
 import { basename } from "node:path";
-import { getErrorMessage } from "hanzio";
+import { getErrorMessage, isRecord } from "hanzio";
 import {
 	validateCheckShape,
-	validatePredeployShape,
+	validateSupplementShapes,
 	validateTypecheckShape,
 } from "../config/validation/config-shapes";
 import {
 	createShapeChecks,
 	type ShapeChecks,
 } from "../config/validation/shape-checks";
-import type { CheckConfig, TypecheckConfig } from "../types";
-import { evaluateConfigExport } from "./evaluate-config";
+import type { AnyDevConfig, CheckConfig, TypecheckConfig } from "../types";
+import { importConfigExport } from "./evaluate-config";
 import { resolveConfigLocation } from "./find-config-file";
 
 export interface RootConfigKey<T> {
@@ -22,19 +22,17 @@ export interface RootConfigKey<T> {
 
 /**
  * One key of the root config, for a command that needs no dev environment
- * (`typecheck`, `check`, `predeploy`).
+ * (`typecheck`, `check`, `predeploy`), so only the module is imported.
  *
- * Only the module is imported: building a dev environment would allocate
- * ports and apply integrations, none of which these commands need. A config
- * that does not load is a warning, not a failure, because the config's own
- * typecheck reports what is wrong with it; an invalid key is an error,
- * because what it names would otherwise go unchecked.
+ * A config that does not load is a warning, because the config's own typecheck
+ * reports what is wrong with it; an invalid key is an error, because what it
+ * names would otherwise go unchecked.
  */
 async function loadRootConfigKey<T>(
 	root: string,
 	key: string,
 	validate: (value: unknown, checks: ShapeChecks) => void,
-	whole = false,
+	read = (config: Record<string, unknown>): unknown => config[key],
 ): Promise<RootConfigKey<T>> {
 	const location = resolveConfigLocation(root, { walkUp: false });
 	if (!location) return { errors: [] };
@@ -42,14 +40,7 @@ async function loadRootConfigKey<T>(
 	const file = basename(location.configPath);
 	let config: Record<string, unknown> | undefined;
 	try {
-		const mod = (await import(location.configPath)) as { default?: unknown };
-		if (mod.default !== undefined) {
-			config = evaluateConfigExport(
-				mod.default,
-				{ root: location.root, configDir: location.configDir },
-				location.configPath,
-			);
-		}
+		config = await importConfigExport(location);
 	} catch (error) {
 		return {
 			warning: `Could not load ${file}, so its ${key} settings are not applied: ${getErrorMessage(error)}`,
@@ -58,10 +49,10 @@ async function loadRootConfigKey<T>(
 	}
 
 	const errors: string[] = [];
-	const value = config?.[key];
+	const value = config && read(config);
 	validate(value, createShapeChecks(errors));
 	if (errors.length > 0) return { errors };
-	return { config: (whole ? config : value) as T | undefined, errors: [] };
+	return { config: value as T | undefined, errors: [] };
 }
 
 /** The root config's `typecheck` key, for `buncargo typecheck`. */
@@ -78,15 +69,25 @@ export function loadCheckConfig(root: string) {
 	return loadRootConfigKey<CheckConfig>(root, "check", validateCheckShape);
 }
 
-/**
- * The whole root config, with its `predeploy` key validated: `buncargo
- * predeploy` also reads `prisma`, `migrations` and `seed`.
- */
+/** What predeploy reads from the root config. */
+export type PredeployInputs = Pick<
+	AnyDevConfig,
+	"predeploy" | "prisma" | "migrations" | "seed"
+>;
+
+/** The root config's keys `buncargo predeploy` reads; the others are not checked. */
 export function loadPredeployConfig(root: string) {
-	return loadRootConfigKey<Record<string, unknown>>(
+	return loadRootConfigKey<PredeployInputs>(
 		root,
 		"predeploy",
-		validatePredeployShape,
-		true,
+		(inputs, checks) => {
+			if (isRecord(inputs)) validateSupplementShapes(inputs, checks);
+		},
+		({ predeploy, prisma, migrations, seed }) => ({
+			predeploy,
+			prisma,
+			migrations,
+			seed,
+		}),
 	);
 }

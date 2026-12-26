@@ -1,11 +1,8 @@
 /**
- * When a buncargo command last ran in a checkout: the command half of a
- * detached run's idle limit (`run-limits.ts`; the request half is
- * `hosts/proxy-activity.ts`).
- *
- * Paid by every command, so it is the mtime of one file in the checkout's
- * `.buncargo/`, set with `utimes`: no fork, no lock, no JSON. A directory
- * without `.buncargo/` has never had a run, so nothing is created there.
+ * When a buncargo command last ran in a checkout, for a detached run's idle
+ * limit (`run-limits.ts`). Paid by every command, so it is one file's mtime: no
+ * fork, lock or JSON. Nothing is created in a directory without `.buncargo/`,
+ * which has never had a run.
  */
 
 import { existsSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -15,7 +12,7 @@ const COMMAND_FILE = "last-command";
 
 /**
  * Mark that a buncargo command ran in a checkout, given as its run records
- * it (`findCheckoutRoot`). Never throws.
+ * it (`resolveConfigLocation`). Never throws.
  */
 export function noteCheckoutCommand(root: string): void {
 	try {

@@ -5,34 +5,21 @@ import { sha256Hex } from "./sha256";
 import { recordStartupMetric } from "./startup-metrics";
 
 /**
- * Marks an identity written in the environment-independent format.
- *
- * Identities are recorded by one process and checked by another: a dev run
- * and the watchdog, a run and the menu bar's `stop`, a worker's owner and the
- * next run in the checkout. On macOS the birth time comes from `ps`, whose
- * output follows the caller's locale and time zone, so processes started from
- * differently configured shells would read the same pid differently and a
- * watchdog would read a live run as dead. `ps` is always asked in the C
- * locale and UTC.
+ * Marks an identity any process can check, whatever its environment: on macOS
+ * `ps` is always asked in the C locale and UTC, or a watchdog started from
+ * another shell would read a live run as dead.
  */
 const IDENTITY_PREFIX = "v2:";
 let bootId: string | undefined;
 
-/**
- * Birth on Linux from a pid's `/proc/<pid>/stat`: boot id and start tick, a
- * file read rather than a fork, and already the same in every environment.
- * Throws when the boot id cannot be read.
- */
-export function birthFromStat(stat: string): string | undefined {
-	const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-	if (!start) return undefined;
-	bootId ??= readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-	return `${bootId}:${start}`;
-}
-
+/** Birth on Linux: boot id and start tick. */
 function linuxBirth(pid: number): string | undefined {
 	try {
-		return birthFromStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+		if (!start) return undefined;
+		bootId ??= readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+		return `${bootId}:${start}`;
 	} catch {
 		// The pid exited, or `/proc` is unreadable: cannot inspect.
 		return undefined;
@@ -74,8 +61,7 @@ function psBirths(pids: readonly number[]): Map<number, string> {
 		);
 		return parsePsBirths(stdout);
 	} catch {
-		// A `ps` that cannot run reads as "cannot inspect". Liveness keeps the
-		// run on that answer; signalling refuses on it.
+		// A `ps` that cannot run reads as "cannot inspect".
 	}
 	return new Map();
 }
@@ -104,12 +90,8 @@ export function encodeBirths(births: Map<number, string>): Map<number, string> {
 }
 
 /**
- * Birth identity for many pids at once, in the current format.
- *
- * The watchdog asks this of every owner on every pass, and the run registry
- * of every entry on every read, so it is one `ps` rather than one per pid.
- * Pids absent from the result are not running, or could not be read.
- * Never throws.
+ * Birth identity for many pids with one `ps`. Pids absent from the result are
+ * not running, or could not be read. Never throws.
  */
 export function readProcessIdentities(
 	pids: readonly number[],
@@ -135,15 +117,10 @@ export type ProcessIdentityReader = (
 ) => Map<number, string>;
 
 /**
- * Identity reads remembered per pid, for a long-lived reader that asks about
- * the same owners again and again: `getEnvVar` inside a `vite.config.ts` is
- * read several times per load and on every reload, and on macOS each read is
- * a `ps`.
- *
- * Liveness is still checked on every call, and a pid seen dead is forgotten,
- * so only a pid not seen before is read. What it gives up: a pid that dies
- * and is reused between two calls keeps the identity first read. For liveness
- * readers only; never for deciding to signal a pid.
+ * Identity reads remembered per pid: `getEnvVar` inside a `vite.config.ts` runs
+ * several times per load, and on macOS each read is a `ps`. A pid seen dead is
+ * forgotten, but one that dies and is reused between two calls keeps the identity
+ * first read: never for deciding to signal a pid.
  */
 export function createProcessIdentityCache(deps: {
 	read: ProcessIdentityReader;
@@ -175,11 +152,6 @@ export function createProcessIdentityCache(deps: {
 	};
 }
 
-/**
- * {@link readProcessIdentities} through this process's one
- * {@link createProcessIdentityCache}: what the synchronous liveness readers
- * that run inside users' configs use.
- */
 const readProcessIdentitiesCached = createProcessIdentityCache({
 	read: readProcessIdentities,
 	isAlive: isProcessAlive,
@@ -192,15 +164,23 @@ export interface RecordedOwner {
 }
 
 /**
- * Whether each owner is still running, read synchronously: its pid is alive
- * and, when it recorded an identity, that identity still holds or cannot be
- * read. Only a mismatch ends an owner: this guards tearing down what it
- * holds, where "cannot tell" has to mean "leave it" (signalling uses the
- * strict checks instead).
- *
- * One identity read for the owners it is built from, none for a pid this
- * process has read before ({@link readProcessIdentitiesCached}).
+ * Whether a live pid is still the owner recorded: its identity holds, or either
+ * side has none. This guards tearing down what the owner holds, where "cannot
+ * tell" has to mean "leave it"; signalling uses the strict `matchesProcessIdentity`.
  */
+export function ownerHolds(
+	{ pid, processIdentity }: RecordedOwner,
+	identities: ReadonlyMap<number, string>,
+): boolean {
+	const actual = identities.get(pid);
+	return (
+		processIdentity === undefined ||
+		actual === undefined ||
+		actual === processIdentity
+	);
+}
+
+/** Whether each owner is still running: its pid is alive and {@link ownerHolds}. */
 export function ownersAliveSync(
 	owners: readonly RecordedOwner[],
 ): (owner: RecordedOwner) => boolean {
@@ -210,13 +190,5 @@ export function ownersAliveSync(
 		),
 	);
 
-	return ({ pid, processIdentity }) => {
-		if (!isProcessAlive(pid)) return false;
-		const actual = identities.get(pid);
-		return (
-			processIdentity === undefined ||
-			actual === undefined ||
-			actual === processIdentity
-		);
-	};
+	return (owner) => isProcessAlive(owner.pid) && ownerHolds(owner, identities);
 }

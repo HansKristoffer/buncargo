@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { anySignal } from "hanzio";
+import { timeoutSignal } from "hanzio";
 import { warmPathOf } from "../core/process/warm-up";
 import { writeFileAtomicSync } from "../core/registry-file";
 import { sha256Hex } from "../core/sha256";
@@ -238,7 +238,7 @@ export async function compileNextRoutes(
 ): Promise<void> {
 	const [first, ...rest] = routes;
 	if (!first) return;
-	const signal = anySignal(callerSignal, AbortSignal.timeout(45_000));
+	const signal = timeoutSignal(45_000, callerSignal);
 	const endpoint = `${origin.replace(/\/+$/, "")}/_next/mcp`;
 
 	const compile = async (routeSpecifier: string): Promise<void> => {

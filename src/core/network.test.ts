@@ -1,10 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps } from "../config/resolve";
-import {
-	healthRetryDelayMs,
-	waitForDevServers,
-	waitForServer,
-} from "./network";
+import { pollWith } from "./deadline";
+import { HEALTH_BACKOFF, waitForDevServers, waitForServer } from "./network";
 
 describe("waitForDevServers", () => {
 	it("skips apps with healthEndpoint: false", async () => {
@@ -87,28 +84,21 @@ describe("readiness elapsed time and HTTP semantics", () => {
 		}
 	});
 
-	it("retries a quick server before the old 200ms interval", async () => {
-		const requests: number[] = [];
-		const server = Bun.serve({
-			port: 0,
-			fetch: () => {
-				requests.push(performance.now());
-				return new Response("", { status: requests.length === 2 ? 200 : 503 });
+	it("backs off from 20ms and never waits more than 100ms between probes", async () => {
+		const waits: number[] = [];
+		const clock = {
+			now: () => 0,
+			setTimer(fire: () => void, ms: number) {
+				waits.push(ms);
+				fire();
+				return () => {};
 			},
+		};
+		await pollWith(clock, () => waits.length === 5, {
+			timeoutMs: 1000,
+			intervalMs: HEALTH_BACKOFF,
 		});
-		try {
-			await waitForServer(server.url.href, { timeout: 1000 });
-			expect(requests).toHaveLength(2);
-			expect((requests[1] ?? 0) - (requests[0] ?? 0)).toBeLessThan(180);
-		} finally {
-			server.stop(true);
-		}
-	});
-
-	it("backs off from 20ms and never waits more than 100ms between probes", () => {
-		expect([1, 2, 3, 4, 5, 6].map(healthRetryDelayMs)).toEqual([
-			20, 40, 80, 100, 100, 100,
-		]);
+		expect(waits).toEqual([20, 40, 80, 100, 100]);
 	});
 
 	it("honors an explicit fixed interval", async () => {

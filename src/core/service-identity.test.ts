@@ -1,79 +1,44 @@
 import { describe, expect, it } from "bun:test";
 import { resolveService } from "../config/resolve";
-import { describeService, tablePlusUrl } from "./service-identity";
+import type { ServiceConfig } from "../types";
+import { serviceTablePlusUrl, tablePlusUrl } from "./service-identity";
 
-describe("describeService", () => {
-	it("recognises a preset service under any key", () => {
-		const identity = describeService({
-			name: "db",
-			service: resolveService("db", {
-				port: 5432,
-				docker: { kind: "preset", preset: "postgres" },
-				database: "lullu",
-			}),
-			port: 7432,
+describe("serviceTablePlusUrl", () => {
+	const link = (name: string, config: ServiceConfig, port = 7432) =>
+		serviceTablePlusUrl({
+			name,
+			service: resolveService(name, config),
+			port,
 			projectName: "lullu-main",
 		});
-		expect(identity.preset).toBe("postgres");
-		expect(identity.database).toBe(true);
-		expect(identity.tablePlusUrl).toContain("postgresql://");
-		expect(identity.tablePlusUrl).toContain("7432");
-		expect(identity.tablePlusUrl).toContain("lullu");
+
+	it("links a preset database under any key, with its own credentials", () => {
+		const url = link("db", {
+			port: 5432,
+			docker: { kind: "preset", preset: "postgres" },
+			user: "app",
+			password: "s3cret",
+			database: "shop",
+		});
+		expect(url).toStartWith("postgresql://app:s3cret@127.0.0.1:7432/shop?");
+		expect(url).toContain("name=lullu-main-db");
 	});
 
 	it("falls back to the key when there is no explicit preset", () => {
-		const identity = describeService({
-			name: "postgres",
-			service: resolveService("postgres", { port: 5432 }),
-			port: 7432,
-		});
-		expect(identity.preset).toBe("postgres");
-		expect(identity.tablePlusUrl).toStartWith("postgresql://");
+		expect(link("postgres", { port: 5432 })).toStartWith("postgresql://");
+		expect(link("clickhouse", { port: 8123 })).toStartWith("clickhouse://");
 	});
 
-	it("offers no database link for a custom service", () => {
-		const identity = describeService({
-			name: "rabbitmq",
-			service: resolveService("rabbitmq", { port: 5672 }),
-			port: 7672,
-		});
-		expect(identity.preset).toBeUndefined();
-		expect(identity.database).toBe(false);
-		expect(identity.tablePlusUrl).toBeUndefined();
-	});
-
-	it("uses the configured credentials", () => {
-		const identity = describeService({
-			name: "postgres",
-			service: resolveService("postgres", {
-				port: 5432,
-				user: "app",
-				password: "s3cret",
-				database: "shop",
-			}),
-			port: 7432,
-		});
-		expect(identity.tablePlusUrl).toContain("app:s3cret@");
-		expect(identity.tablePlusUrl).toContain("/shop");
-	});
-
-	it("marks an HTTP service openable", () => {
+	it("links no custom service, and none without a host port", () => {
+		expect(link("rabbitmq", { port: 5672 })).toBeUndefined();
 		expect(
-			describeService({
-				name: "mailpit",
-				service: resolveService("mailpit", { port: 8025 }),
-				port: 8025,
-			}).http,
-		).toBe(true);
-	});
-
-	it("survives a port that was never allocated", () => {
-		const identity = describeService({
-			name: "postgres",
-			service: resolveService("postgres", { port: 5432 }),
-			port: undefined,
-		});
-		expect(identity.tablePlusUrl).toBeUndefined();
+			serviceTablePlusUrl({
+				name: "postgres",
+				service: resolveService("postgres", { port: 5432 }),
+				port: undefined,
+				projectName: "lullu-main",
+			}),
+		).toBeUndefined();
 	});
 });
 
@@ -90,7 +55,6 @@ describe("tablePlusUrl", () => {
 		expect(url).toBe(
 			"postgresql://postgres:postgres@127.0.0.1:13233/playground?env=development&name=buncargo-playground-playground-postgres&tLSMode=0",
 		);
-		expect(url).not.toContain("schema=");
 	});
 
 	it("percent-encodes credentials and the connection name", () => {

@@ -1,5 +1,4 @@
-// While developing buncargo in this repo, import from source for accurate types.
-// In a standalone copy, use: `import { defineDevConfig, service } from "buncargo";`
+// In a project: import { defineDevConfig, service } from "buncargo";
 import { fileURLToPath } from "node:url";
 import { defineDevConfig, getWorktreeProjectSuffix, service } from "../../src";
 
@@ -44,9 +43,6 @@ export default defineDevConfig({
 			cwd: "apps/api",
 			healthEndpoint: "/health",
 			requiredServices: ["postgres"],
-			envVars: (_ports, urls, { publicUrls }) => ({
-				WEBHOOK_URL: publicUrls.api ?? urls.api,
-			}),
 		},
 		web: {
 			port: 5199,

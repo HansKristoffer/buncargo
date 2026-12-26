@@ -30,6 +30,10 @@ describe("parseQuickTunnelUrlFromOutput", () => {
 			"https://x.trycloudflare.com",
 		);
 	});
+
+	it("does not take a cut-off URL for the tunnel's", () => {
+		expect(parseQuickTunnelUrlFromOutput("INF |  https://foo-b")).toBeNull();
+	});
 });
 
 const LOCAL_URL = "http://localhost:3000";
@@ -68,6 +72,16 @@ describe("cloudflared process ownership", () => {
 		await expect(tunnel.url).rejects.toThrow("timed out");
 		expect(tunnel.child.pid && isProcessAlive(tunnel.child.pid)).toBe(false);
 	});
+	it("rejects when cloudflared fails to reach Cloudflare's API", async () => {
+		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
+			...LIMITS,
+			binary: fixture(
+				`console.error('failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: i/o timeout');\nprocess.exit(1);`,
+			),
+		});
+		tunnels.push(tunnel);
+		await expect(tunnel.url).rejects.toThrow("failed to request quick Tunnel");
+	});
 	it("cancels URL startup and waits for owned child termination", async () => {
 		const controller = new AbortController();
 		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
@@ -80,24 +94,15 @@ describe("cloudflared process ownership", () => {
 		await expect(tunnel.url).rejects.toThrow("cancelled");
 		expect(tunnel.child.pid && isProcessAlive(tunnel.child.pid)).toBe(false);
 	});
-	it("closes a ready tunnel idempotently with confirmed exit", async () => {
-		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
-			...LIMITS,
-			binary: fixture('console.log("https://fixture.trycloudflare.com");'),
-		});
-		tunnels.push(tunnel);
-		expect(await tunnel.url).toBe("https://fixture.trycloudflare.com");
-		await Promise.all([tunnel.close(), tunnel.close()]);
-		expect(tunnel.child.pid && isProcessAlive(tunnel.child.pid)).toBe(false);
-	});
-	it("stops cloudflared itself, not only its guard, on close", async () => {
+	it("stops cloudflared itself, not only its guard, on a repeated close", async () => {
 		const binary = fixture('console.log("https://fixture.trycloudflare.com");');
 		const tunnel = startCloudflaredTunnel(LOCAL_URL, { ...LIMITS, binary });
 		tunnels.push(tunnel);
-		await tunnel.url;
+		expect(await tunnel.url).toBe("https://fixture.trycloudflare.com");
 		const pid = stubPid(binary);
 		expect(pid && isProcessAlive(pid)).toBe(true);
-		await tunnel.close();
+		await Promise.all([tunnel.close(), tunnel.close()]);
+		expect(tunnel.child.pid && isProcessAlive(tunnel.child.pid)).toBe(false);
 		expect(pid && isProcessAlive(pid)).toBe(false);
 	});
 	// SIGKILL runs no handler of ours, so only the guard's stdin closing can

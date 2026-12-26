@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { anySignal, recordFromKeys } from "hanzio";
+import { anySignal, startTimer } from "hanzio";
 import { secretCaptureEnvKeys } from "../core/captured-values";
 import {
 	envOverlayContext,
@@ -31,27 +31,27 @@ import {
 } from "../core/node-installs";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { unallocatedPortsMessage } from "../core/port-exhaustion";
-import { type ExecResult, execAsync } from "../core/process";
+import { execAsync } from "../core/process";
 import { isCI, profileUrlHost } from "../core/runtime-flags";
 import {
+	commandSecretScopes,
 	describeSecretsError,
-	loadScopeSecrets,
-	resolveScopes,
-	stopsTheRun,
-	warnSecretsOnce,
+	fetchEachScope,
+	withoutExported,
 } from "../core/secrets/index";
 import { formatWarn } from "../core/style";
 import type {
+	AnyApps,
+	AnyServices,
 	EnvVarsBuilder,
 	ExecOptions,
+	ExecResult,
 	HookContext,
 	ResolvedApp,
 	SecretsScopeInput,
 	TaskConfig,
 } from "../types";
 import {
-	type AnyApps,
-	type AnyServices,
 	type DevEnvContext,
 	type StartSelection,
 	withSelectedApps,
@@ -90,9 +90,9 @@ type LiveLinks = DevEnvContext["links"];
 
 /** Active selection passed to `exportedEnv` so integrations only publish live endpoints. */
 interface ExportedEnvSelection {
-	readonly apps?: readonly string[];
-	readonly services?: readonly string[];
-	readonly production?: boolean;
+	readonly apps: readonly string[];
+	readonly services: readonly string[];
+	readonly production: boolean;
 }
 
 export interface DevEnvVarsApi {
@@ -103,7 +103,6 @@ export interface DevEnvVarsApi {
 	buildAppEnvVars(
 		appName: string,
 		production?: boolean,
-		liveLinks?: LiveLinks,
 	): Record<string, string>;
 	/**
 	 * Side-effect-free app env for preflighting `secrets.required` before port
@@ -112,15 +111,11 @@ export interface DevEnvVarsApi {
 	 */
 	buildPreflightAppEnv(
 		appName: string,
-		production?: boolean,
+		production: boolean,
 	): Record<string, string>;
-	buildAppEnvVarsMap(
-		targetApps: Record<string, ResolvedApp>,
-		production?: boolean,
-	): Record<string, Record<string, string>>;
 	buildEnvFingerprint(appName: string, production?: boolean): string;
 	/** Non-secret shared env vars (`exportEnv`, integrations) for publishing to `runs.json`. */
-	exportedEnv(selection?: ExportedEnvSelection): Record<string, string>;
+	exportedEnv(selection: ExportedEnvSelection): Record<string, string>;
 	/** Without a selection, hooks see the prepared one (every name before preparation). */
 	getHookContext(
 		signal?: AbortSignal,
@@ -135,7 +130,10 @@ export interface DevEnvVarsApi {
 		options?: CommandOptions,
 		production?: boolean,
 	): Promise<ExecResult>;
-	/** `exec` for an integration stack's `down`, which reaches no port: allowed without a port block. */
+	/**
+	 * `exec` for an integration stack's `down`, allowed without a port block: it
+	 * reaches no port, and refusing would leave the stack running.
+	 */
 	execTeardown(
 		cmd: string | readonly string[],
 		options?: ExecOptions,
@@ -147,10 +145,10 @@ export interface DevEnvVarsApi {
 	 */
 	resolveSecrets(
 		explicit: SecretsScopeInput | false | undefined,
-		options?: {
+		options: {
 			app?: string;
 			signal?: AbortSignal;
-			computed?: Record<string, string>;
+			computed: Record<string, string>;
 		},
 	): Promise<Record<string, string>>;
 	/**
@@ -216,38 +214,22 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 	}
 
 	function exportedEnv(
-		selection?: ExportedEnvSelection,
+		selection: ExportedEnvSelection,
 	): Record<string, string> {
-		const integrations = config.integrations ?? [];
-		const hasIntegrationExports = integrations.some(
-			(integration) => integration.exportEnv !== undefined,
-		);
-		const keys = config.exportEnv;
-		const hasConfigExports = keys !== undefined && keys.length > 0;
-		if (!hasIntegrationExports && !hasConfigExports) return {};
-
 		const exported: Record<string, string> = {};
-		if (hasIntegrationExports) {
-			const effectiveSelection: StartSelection | undefined =
-				selection?.apps !== undefined || selection?.services !== undefined
-					? {
-							appNames: selection.apps ?? ctx.selection?.appNames ?? [],
-							requiredServiceKeys:
-								selection.services ?? ctx.selection?.requiredServiceKeys ?? [],
-						}
-					: ctx.selection;
-			const hookCtx = getHookContext(undefined, effectiveSelection);
-			for (const integration of integrations) {
-				const values = integration.exportEnv?.(hookCtx);
-				if (values) Object.assign(exported, values);
-			}
+		const hookCtx = getHookContext(undefined, {
+			appNames: selection.apps,
+			requiredServiceKeys: selection.services,
+		});
+		for (const integration of config.integrations ?? []) {
+			Object.assign(exported, integration.exportEnv?.(hookCtx));
 		}
 
-		if (hasConfigExports) {
+		if (config.exportEnv?.length) {
 			const safeVars = stringifyEnvValues(
-				exportableSharedEnv(ctx, extras(selection?.production ?? false)),
+				exportableSharedEnv(ctx, extras(selection.production)),
 			);
-			Object.assign(exported, pickExportedEnv(safeVars, keys));
+			Object.assign(exported, pickExportedEnv(safeVars, config.exportEnv));
 		}
 
 		for (const secretKey of secretCaptureEnvKeys(apps)) {
@@ -290,12 +272,12 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		return stringifyEnvValues(builder(ports, urls, overlay));
 	}
 
-	function buildAppEnvVarsWithShared(
+	function buildAppEnvVars(
 		appName: string,
-		production: boolean,
-		liveLinks: LiveLinks,
-		shared: Record<string, string>,
+		production = false,
+		liveLinks: LiveLinks = ctx.links,
 	): Record<string, string> {
+		const shared = buildEnvVars(production, liveLinks);
 		const appConfig = apps[appName];
 		const appPort = ports[appName];
 		// Integrations sit beneath everything the app's config sets itself,
@@ -375,12 +357,9 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 	}
 
 	/**
-	 * A guarded process's `NODE_OPTIONS`, whichever set it (the config, an
-	 * override, the shell), with the warning `NODE_USE_ENV_PROXY` prints in
-	 * every Node process (and every Turbopack worker) turned off. Only for a
-	 * Node known to take the flag: one that does not refuses to start. Its
-	 * version is known once {@link primeGuardedNodeVersion} ran; a `PATH` that
-	 * finds another `node` gets nothing.
+	 * Turn off the warning `NODE_USE_ENV_PROXY` prints in every Node process.
+	 * Only for a Node known to take the flag ({@link primeGuardedNodeVersion}):
+	 * one that does not refuses to start.
 	 */
 	function quietEnvProxyWarning(
 		env: Record<string, string>,
@@ -405,19 +384,6 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			...childProcessEnv(),
 			PATH: buildEnvVars().PATH,
 		});
-	}
-
-	function buildAppEnvVars(
-		appName: string,
-		production = false,
-		liveLinks: LiveLinks = ctx.links,
-	): Record<string, string> {
-		return buildAppEnvVarsWithShared(
-			appName,
-			production,
-			liveLinks,
-			buildEnvVars(production, liveLinks),
-		);
 	}
 
 	function buildPreflightAppEnv(
@@ -457,63 +423,35 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		});
 	}
 
-	function buildAppEnvVarsMap(
-		targetApps: Record<string, ResolvedApp>,
-		production = false,
-	): Record<string, Record<string, string>> {
-		const liveLinks = ctx.links;
-		const shared = buildEnvVars(production, liveLinks);
-		return recordFromKeys(Object.keys(targetApps), (appName) =>
-			buildAppEnvVarsWithShared(appName, production, liveLinks, shared),
-		);
-	}
-
 	async function resolveSecrets(
 		explicit: SecretsScopeInput | false | undefined,
 		options: {
 			app?: string;
 			signal?: AbortSignal;
-			computed?: Record<string, string>;
-		} = {},
+			computed: Record<string, string>;
+		},
 	): Promise<Record<string, string>> {
-		if (explicit === false) return {};
-
-		const scope =
-			explicit ??
-			(options.app === undefined ? config.secrets : apps[options.app]?.secrets);
-		if (!scope) return {};
-
-		const resolved = resolveScopes(scope, config.secrets);
-		if (resolved.length === 0) return {};
-
-		const layers = await Promise.all(
-			resolved.map(async (entry) => {
-				try {
-					return await loadScopeSecrets(entry, {
-						signal: options.signal,
-						onWait: (ms) => ctx.onSecretsWait?.(ms),
-					});
-				} catch (error) {
-					options.signal?.throwIfAborted();
-					// The command's own loader would wait on the same login.
-					if (stopsTheRun(error)) throw error;
-					warnSecretsOnce(
-						entry,
-						`Could not load Infisical secrets: ${describeSecretsError(error)}`,
-					);
-					return {};
-				}
-			}),
+		const scopes = commandSecretScopes(
+			{ secrets: config.secrets, apps },
+			options.app,
+			explicit,
 		);
+		if (scopes.length === 0) return {};
 
-		const values: Record<string, string> = {};
-		for (const layer of layers) Object.assign(values, layer);
+		const elapsed = startTimer();
+		const layers = await fetchEachScope(scopes, {
+			signal: options.signal,
+			warning: (error) =>
+				`Could not load Infisical secrets: ${describeSecretsError(error)}`,
+		}).finally(() => ctx.onSecretsWait?.(elapsed()));
+		const values = withoutExported(Object.assign({}, ...layers));
 
-		const computed = options.computed ?? {};
 		warnShadowedSecrets(ctx.root, ctx.envOverrides, Object.keys(values));
 
 		return Object.fromEntries(
-			Object.entries(values).filter(([key]) => computed[key] === undefined),
+			Object.entries(values).filter(
+				([key]) => options.computed[key] === undefined,
+			),
 		);
 	}
 
@@ -531,11 +469,6 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		return execTeardown(cmd, options, production);
 	}
 
-	/**
-	 * {@link exec} without the unallocated-ports refusal, for an integration
-	 * stack's `down`: it stops this checkout's stack by its project name and
-	 * reaches no port, and refusing would leave the stack running.
-	 */
 	async function execTeardown(
 		cmd: string | readonly string[],
 		options?: CommandOptions,
@@ -718,7 +651,6 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		buildEnvVars,
 		buildAppEnvVars,
 		buildPreflightAppEnv,
-		buildAppEnvVarsMap,
 		buildEnvFingerprint,
 		exportedEnv,
 		getHookContext,

@@ -4,12 +4,9 @@ import { isRecord, isString } from "hanzio";
  * What the CLI and the root daemon agree on: one protocol number, the ports,
  * and the health exchange.
  *
- * The daemon is one machine-wide process, and every project on the machine
- * talks to it from whatever buncargo version it pins. Comparing versions would
- * make two projects on different releases each see the other's install as
- * stale, and reinstalling would downgrade the daemon under the other project,
- * dropping every proxied websocket on the machine. A protocol number moves only
- * when the CLI starts to rely on something an older daemon cannot do.
+ * A number, not the version: projects on two releases share the one daemon, and
+ * comparing versions has each reinstall it over the other. It moves only when
+ * the CLI starts to rely on something an older daemon cannot do.
  */
 
 /**
@@ -54,10 +51,9 @@ const HEALTH_TIMEOUT_MS = 500;
 /**
  * What a buncargo proxy says it is serving.
  *
- * `outdated` is a buncargo daemon below {@link MIN_HOSTS_PROTOCOL}: one from
- * before the protocol existed reports none. What it serves cannot be checked
- * the way this CLI checks it, so it is not served on trust: callers tell the
- * user to update it. A daemon above this CLI's protocol is not outdated.
+ * `outdated` is a buncargo daemon below {@link MIN_HOSTS_PROTOCOL}, or from
+ * before the protocol existed: what it serves cannot be checked, so callers
+ * tell the user to update it instead of trusting it.
  */
 export type ProxyHealth =
 	| {

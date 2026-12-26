@@ -18,28 +18,28 @@ import {
 } from "../core/secrets/index";
 import { createPrismaRunner } from "../prisma";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyLinks,
+	AnyServices,
 	AppEnvVars,
 	ComputedEnvVars,
 	DevConfig,
 	DevEnvironment,
 	EnvValues,
-	LinkConfig,
 	PrismaRunner,
 	ResolvedDevConfig,
-	ServiceConfig,
 	SuffixedEnvironmentOptions,
 } from "../types";
 import { createCaptureRecorder } from "./captures";
 import { explainMissingContainers, withLossNotice } from "./container-loss";
-import { type AnyApps, type AnyServices, createDevEnvContext } from "./context";
+import { createDevEnvContext } from "./context";
 import { createEnvVarsApi, runHook } from "./env-vars";
 import { renderGeneratedFiles } from "./generated-files";
 import { registerInternals } from "./internals";
 import { createLifecycleApi } from "./lifecycle";
 import { LifecycleCoordinator } from "./lifecycle-coordinator";
 import { createAppPipeline } from "./pipeline";
-import { createRunClaimApi, type RunEntryExtras } from "./run-claim";
+import { createRunClaimApi } from "./run-claim";
 import { createServerHookRunner, createServersApi } from "./servers";
 import { createServiceWatch } from "./service-watch";
 
@@ -60,26 +60,17 @@ type EnvironmentOptions = {
  *
  * @example
  * ```typescript
- * import { defineDevConfig } from 'buncargo'
  * import { createDevEnvironment } from 'buncargo/api'
  *
- * const config = defineDevConfig({
- *   projectPrefix: 'myapp',
- *   services: { postgres: { port: 5432 } },
- *   apps: { api: { port: 3000, devCommand: 'bun run dev' } }
- * })
- *
- * export const dev = createDevEnvironment(config)
- *
- * // Usage
+ * const dev = createDevEnvironment(config)
  * await dev.start()
  * ```
  */
 export function createDevEnvironment<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<never, never>,
+	TLinks extends AnyLinks = Record<never, never>,
 >(
 	config: DevConfig<TServices, TApps, TEnv, TLinks>,
 	options: EnvironmentOptions = {},
@@ -188,38 +179,11 @@ function createEnvironment(
 
 	const ctx = createDevEnvContext(resolved, { ...options, root });
 	const envVars = createEnvVarsApi(ctx);
-	// The entry an app run publishes is built from the environment itself.
-	const extras = {
-		profile: profileName,
-		exportedEnv: envVars.exportedEnv,
-	} satisfies RunEntryExtras;
-	const runClaim = createRunClaimApi(ctx, extras, () => ({
-		sessionId: env.sessionId,
-		// Read only for a run with services: an app-only one resolves no runtime.
-		...(ctx.selectedServiceKeys.length > 0
-			? {
-					containerRuntime: env.containerRuntime,
-					containerRuntimeBinary: env.containerRuntimeBinary,
-				}
-			: {}),
-		projectPrefix: env.projectPrefix,
-		projectName: env.projectName,
-		...extras,
-		projectSuffix: ctx.projectSuffix,
-		root: env.root,
-		isWorktree: env.isWorktree,
-		portMode: env.portMode,
-		ports: env.ports,
-		urls: env.urls,
-		loopbackUrls: env.loopbackUrls,
-		publicUrls: env.publicUrls,
-		services: env.services,
-		integrations: env.integrations,
-		workspaceId: env.workspaceId,
-		details: env.details,
-		hosts: env.hosts,
-		resolvePrimaryApp: env.resolvePrimaryApp,
-	}));
+	const runClaim = createRunClaimApi(
+		ctx,
+		{ profile: profileName, exportedEnv: envVars.exportedEnv },
+		() => env,
+	);
 	const coordinator = new LifecycleCoordinator();
 	const serviceWatch = createServiceWatch(
 		ctx,
@@ -306,7 +270,6 @@ function createEnvironment(
 		explainMissingContainers(ctx, runClaim.claimedAt ?? createdAt);
 
 	const env: DevEnvironment<AnyServices, AnyApps> = {
-		// Configuration access
 		projectName: ctx.projectName,
 		projectPrefix: resolved.projectPrefix,
 		ports: ctx.ports,
@@ -351,7 +314,7 @@ function createEnvironment(
 		captured: ctx.captured,
 		details: () =>
 			Object.assign(
-				labelledCaptures(resolved.apps ?? {}, ctx.captured),
+				labelledCaptures(resolved.apps, ctx.captured),
 				...(resolved.integrations ?? []).map((integration) =>
 					integration.describe?.(envVars.getHookContext()),
 				),
@@ -359,7 +322,6 @@ function createEnvironment(
 		profiles: resolved.profiles,
 		onAppFailure: resolved.options?.onAppFailure,
 
-		// Container management
 		start: lifecycle.start,
 		stop: lifecycle.stop,
 		withServices: lifecycle.withServices,
@@ -374,7 +336,6 @@ function createEnvironment(
 				selected,
 			}),
 
-		// Server management
 		startServers: (options = {}) =>
 			withLossNotice(missingContainers, () =>
 				coordinator.start(
@@ -386,7 +347,6 @@ function createEnvironment(
 		waitForServers: (options = {}) =>
 			withLossNotice(missingContainers, () => servers.waitForServers(options)),
 
-		// Utilities
 		// Every computed name is set, which the env's record type cannot say.
 		buildEnvVars: (production) =>
 			envVars.buildEnvVars(production) as ComputedEnvVars<AnyServices, AnyApps>,
@@ -410,7 +370,6 @@ function createEnvironment(
 		logInfo: ctx.logInfo,
 		openPublicTunnels: servers.openPublicTunnels,
 
-		// Run claim / watchdog
 		sessionId: runClaim.sessionId,
 		claimRun: async (claimOptions) => {
 			await runClaim.claimRun(claimOptions);
@@ -425,10 +384,9 @@ function createEnvironment(
 		},
 		ensureWatchdog: runClaim.ensureWatchdog,
 
-		// Prisma (created below if configured)
+		// Set below when configured.
 		prisma: undefined,
 
-		// Advanced
 		withSuffix: (newSuffix, suffixed) =>
 			createEnvironment(
 				prepared,

@@ -68,7 +68,6 @@ const HELP_COMMANDS = [
 	["sql"],
 	["prune"],
 	["gc"],
-	// Commands that had no spec: `doctor --help` ran the sweep.
 	["ls"],
 	["status"],
 	["runs"],
@@ -86,39 +85,22 @@ describe("buncargo CLI output", () => {
 	// The root: help, version, and what is not a command.
 	for (const args of [
 		[],
-		["--help"],
-		["-h"],
-		["help"],
 		["help", "agents"],
 		// Built from every command's exit codes.
 		["help", "agents", "exits"],
 		["version"],
-		["--version"],
-		["-v"],
 		["nope"],
-		["--nope"],
-		// Only the first argument names the command; later ones are not read.
-		["--help", "dev"],
-		["-v", "dev"],
 		["--json", "runs"],
-		["-"],
 		// Subcommand namespaces answer unknown input, `--help` included.
 		["hosts", "--help"],
 		["bar", "--help"],
 		["typecheck", "--nope"],
-		["stop", "--nope"],
 		// 2 is "no such target"; the menu bar app tells it from 3.
 		["stop", "nope"],
 		// A bare stop is the whole run: here there is none.
 		["stop"],
-		// `down` is not a command, but agents type it: it is `stop`, with a hint.
-		["down", "--help"],
 		// A handler that returns its exit code.
 		["wait"],
-		["dev", "--nope"],
-		// It printed prose and exited 0.
-		["status", "--jsno"],
-		// It ran the default profile.
 		["dev", "--profile"],
 		["runs", "--json"],
 	]) {
@@ -126,4 +108,22 @@ describe("buncargo CLI output", () => {
 			expect(run(args)).toMatchSnapshot();
 		});
 	}
+
+	it("answers every spelling of help and version alike", () => {
+		const help = run([]);
+		// Only the first argument names the command; later ones are not read.
+		for (const args of [["--help"], ["-h"], ["help"], ["--help", "dev"]])
+			expect(run(args)).toBe(help);
+
+		const versionOutput = run(["version"]);
+		for (const args of [["--version"], ["-v"], ["-v", "dev"]])
+			expect(run(args)).toBe(versionOutput);
+	});
+
+	// `down` is not a command, but agents type it.
+	it("runs down as stop, with a hint", () => {
+		const down = runCli(cwd, ["down", "--help"]);
+		expect(down.stdout).toBe(runCli(cwd, ["stop", "--help"]).stdout);
+		expect(down.stderr).toContain("`buncargo down` is `buncargo stop`");
+	});
 });

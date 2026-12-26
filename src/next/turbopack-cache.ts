@@ -299,7 +299,7 @@ export function prepareTurbopackCache(
 					throw new Error("Incomplete snapshot");
 				}
 			});
-			const rev = selected.split("-")[1]?.slice(0, 10) ?? "ancestor";
+			const rev = selected.split("-")[1].slice(0, 10);
 			options.onLog?.(`Seeded Turbopack cache from ${rev}`);
 			if (selected === id.key) return undefined;
 		}

@@ -8,9 +8,8 @@ Three layers, kept apart:
   [run registry and sweep](./run-registry-and-sweep.md).
 - `src/docker/` and `src/apple-container/` are the backends.
 
-Every removal of a volume by name (`prune`, `gc`, the sweep's opt-in settling) goes through
-`removeVolumesOf` in `prune.ts`, the only caller of the adapter's `removeVolumes`, so each one is
-recorded in `~/.buncargo/events.json`.
+Volumes are removed only through `removeVolumesOf` in `prune.ts`, which records each in
+`~/.buncargo/events.json`.
 
 ## Compose generation
 
@@ -66,8 +65,7 @@ recorded in `~/.buncargo/events.json`.
   runtimes apart from answered ones: silence is never read as empty. The sweep skips a failed
   runtime; claim states and volume inventories refuse.
 - `runtime-cli.ts` runs both backends' binaries as argv with one result (`ok`, `exit`, `notFound`,
-  `timedOut`). A synchronous probe that was signalled or ended without a status reads as timed out,
-  never as an answer.
+  `timedOut`). A synchronous probe that was signalled reads as timed out, never as an answer.
 - Assigned ports (what `buncargo ci` asks for) render bindings as `127.0.0.1::5432` and read the
   host port back from a listing `ensureServicesRunning` makes after `up` only for them; the context
   keeps it over a later allocation. The claimed block is still allocated, because apps need it.
@@ -114,10 +112,8 @@ recorded in `~/.buncargo/events.json`.
   Each `readServiceContainer` call keeps its own deadline. The group cancels the listing on
   shutdown or failure, and calls adapter methods on the original instance. Apple drops
   `restart`, so only Docker loops.
-- When `capabilities.hostPortProbe` is true, `pg_isready` and `redis-cli` speak the Postgres v3
-  `StartupMessage` (rejecting SQLSTATE `57P01`/`57P02`/`57P03`) and Redis RESP `PING` (`+PONG` or
-  `-NOAUTH`) wire protocols directly over `127.0.0.1:<port>` with zero subprocesses; backends
-  without trustworthy host-port probes fall back to `runtime.exec`.
+- When `capabilities.hostPortProbe` is true, Postgres and Redis readiness speak the wire protocol to
+  `127.0.0.1:<port>` with no subprocess (`health-checks.ts`); other backends use `runtime.exec`.
 - `tcp` probes hit the published host port unless `capabilities.hostPortProbe` is false: Apple's
   port forwarder accepts and holds a host connection whether or not anything listens inside, so a
   host connect passes the moment the VM boots. There it connects to the container's own address and
@@ -130,10 +126,10 @@ recorded in `~/.buncargo/events.json`.
 
 - `binary.ts` is the one place the `docker` name is spelled, so `docker.binary` reaches every
   command builder.
-- Readiness probes use direct `docker exec` against the container resolved by Compose
-  project/service/replica labels, never `docker compose exec`: Compose's startup can exceed the
-  two-second probe budget while Postgres is healthy, timing out a new worktree. Lookup and exec
-  share one deadline; never cache the container id across polls or guess it from a name.
+- Commands in a service container (Prisma's database checks, `buncargo sql`) use direct
+  `docker exec` against the container resolved by Compose project/service/replica labels, never
+  `docker compose exec`, whose startup can exceed their budget. Lookup and exec share one deadline;
+  never cache the container id across calls or guess it from a name.
 - Presets probe through `start_interval`: a healthcheck starts a process in the container for as
   long as it lives, so the fast pace is for startup only. Compose refuses the whole `up` when the
   engine's API is below 1.44, so `start-interval.ts` asks for it (over the socket where it can, only
@@ -148,7 +144,8 @@ recorded in `~/.buncargo/events.json`.
   "running but not answering" reads apart from "not running". Only `doctor --fix`
   (`forceRestartUnresponsive`) acts on it, after the full wait and only when the newest Desktop
   process is older than a cold start (killing a starting one hard-stops every checkout's containers).
-  It asks in a terminal, sends SIGTERM before SIGKILL, and signals only the pids it listed.
+  It asks in a terminal, sends SIGTERM before SIGKILL, and signals only the processes it listed, by
+  birth identity.
 
 ## Apple container backend
 
@@ -192,9 +189,9 @@ the backend translates the generated model into per-container commands.
   once when Apple reports the container it is creating as not found, a transient after a delete of
   the same name.
 - `status.ts` reads `container ls --all --format json` once and every reader filters client-side
-  (Apple's `ls` has no `--filter`). The JSON shape moves between releases, so fields are read
-  defensively; output that is not JSON is no listing, never an empty one.
+  (Apple's `ls --label` exists only from 1.8). `status` became an object at 1.0, so both forms are
+  read; output that is not JSON is no listing, never an empty one.
 - `preflight.ts` starts the service via `container system start` without
   `--enable-kernel-install`: with it a first run installs a kernel unasked; without it the command
   prompts and would hang a non-interactive spawn, so that stop is reported as the missing kernel
-  with the command to run once in a terminal. In CI a stopped service is waited for, never started.
+  with the command to run once in a terminal. In CI a stopped service is waited for, not started.

@@ -3,13 +3,12 @@
  * `buncargo env set` and applied to every run, `exec`, task and
  * `env --export` of this checkout.
  *
- * For a value a shared file gets wrong for one checkout (a `.env.local`
- * synced from another worktree that points at its ports), which prefixing
- * every `buncargo dev` with the variable fixes only until a restart without it.
- * Above `options.envFiles` and buncargo's own values, below the shell: a
- * variable set on the command line still wins for that command.
+ * For a value a shared file gets wrong for one checkout (a `.env.local` synced
+ * from another worktree). Above `options.envFiles` and buncargo's own values,
+ * below the shell.
  */
 
+import { isRecord, isString } from "hanzio";
 import { withFileLock } from "./file-lock";
 import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
 import { projectStateFilePath } from "./state-paths";
@@ -20,12 +19,11 @@ function getEnvOverridesPath(root: string): string {
 }
 
 function validate(value: unknown): Record<string, string> | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-	const values = (value as { values?: unknown }).values;
-	if (typeof values !== "object" || values === null) return undefined;
+	if (!isRecord(value) || !isRecord(value.values)) return undefined;
+	// Entry by entry: one bad value must not drop every other override.
 	return Object.fromEntries(
-		Object.entries(values).filter(
-			(entry): entry is [string, string] => typeof entry[1] === "string",
+		Object.entries(value.values).filter((entry): entry is [string, string] =>
+			isString(entry[1]),
 		),
 	);
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useTempDirs } from "../core/test-env.testing";
-import { requireConfigLocation } from "../loader";
+import { requireConfigLocation } from "../loader/find-config-file";
 import { CliError } from "./errors";
 import { loadStartPlan } from "./profile-compat";
 import { selectProfileApps } from "./run-cli";
@@ -52,8 +52,6 @@ describe("selectProfileApps", () => {
 	});
 });
 
-// It read `apps: "all"` as the app names "a", "l" and "l", so `start` and
-// `dev --detach` refused the profile that attached `dev` runs.
 it("plans every app of a profile with apps: all for start and dev --detach", async () => {
 	const root = tempDir("buncargo-profile-all-");
 	const config = {

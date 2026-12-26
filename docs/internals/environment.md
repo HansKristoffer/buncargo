@@ -38,20 +38,11 @@ seed decision cannot drift between them (a parity test in `run-cli.test.ts` comp
 
 - `prepare()` (`lifecycle.ts`) claims the run, prepares services and returns a `Prepared`,
   including the seed's place: run, overlapping the apps, after prerequisite apps, or left out. When
-  no synchronous pre-app seed blocks apps (no seed configured, `seed.beforeApps === false`, or a
-  service-free `seed.afterApps`), no runtime-assigned services or user `beforeServers` hook apply,
-  and at least one startable app declares no `requiredServices`, `prepare()` syncs dotenv and
-  generated files first and starts containers + migrations + `afterContainersReady` (plus any
-  `afterPreparation` late services) in the background as `Prepared.servicesReady`, so service-free
-  apps spawn immediately while service-requiring apps, seeds and `onReady` wait on it. When every
-  migration explicitly declares Compose `requiredServices` forming a proper subset of
-  `earlyServices` (and no `beforeMigrations` hook or runtime-assigned ports apply), `ensureSubset`
-  notifies `onServiceReady` per container so migrations start as soon as their required services
-  pass readiness instead of waiting for slower sibling containers. Integration
-  per-app setup (`BuncargoIntegration.beforeApp`, e.g. Firebase's `functionsBuild` and
-  `functionsEnv`) runs inside each app's own DAG node in `startPhase` alongside per-app `prebuild`,
-  so it neither blocks sibling apps nor disables container/app overlap. Early exits and `stop()`
-  cancel and drain `servicesReady`.
+  `canOverlapServicesWithApps` allows it, containers and migrations go on in the background as
+  `Prepared.servicesReady`: apps without `requiredServices` spawn at once, and the other apps, the
+  seed and `onReady` wait on it. `servicesAheadOfTheRest` lets migrations start before slower sibling
+  containers. An integration's `beforeApp` runs inside its app's own node, so it blocks neither
+  sibling apps nor that overlap. Early exits and `stop()` cancel and drain `servicesReady`.
 - `claimApps()` and `spawn()` (`pipeline.ts`) take leases through a `LeasePolicy` (the library's
   never asks; `dev`'s asks or takes over), publish rows, then run the session with the
   environment's hooks, health, captures and app-only watchdog.
@@ -82,13 +73,19 @@ its containers, and keeps the services while another live run of the project use
   that would seed (`seedSkippedLine`); `dev --seed` refuses that selection up front.
 - Seed output goes to the run's output sink as `seed` when there is one (both views show it and
   `seed.log` keeps it), else it is prefixed by `exec`'s `outputPrefix`.
+- `checkTable` seeds only on an answer: no rows, or a missing table or database (SQLSTATE 42P01, 3D000). `Bun.SQL` is
+  asked, then `psql`, again until a deadline while the database is unreachable or starting. No answer
+  throws `SeedCheckError`, a failed seed whose reason also goes to `seed.log`.
+- `checkTable` and the migration reads query through `src/prisma/postgres-query.ts`, which ends an
+  unanswered query by closing the client: `query.cancel()` raises a second, uncaught error, which
+  ends a dev run.
 
 `seed-runs.ts` runs every seed beside or after the apps one at a time and records each on the
 run's entry (`RunEntry.seed`), because with `beforeApps: false` every app reads `ready` in
 `status` while the seed still fills them.
 
 - **Rerun after restart** (`buncargo dev` only): for the `after-apps` seed's apps with
-  `ephemeralData` (`reseedingApps`), readiness after an app was ready once (`isReadyAgain`) queues
+  `ephemeralData` (`reseedingApps`), readiness after an app was ready once queues
   a rerun, forced past `seed.check`, which would read services that kept their data. A failed rerun
   is announced, never the run's end. A library `start()` passes no apps, so it never reruns.
 - **Interrupted seed**: every seed is interruptible, because `dev --detach` returns before an
@@ -105,11 +102,11 @@ run's entry (`RunEntry.seed`), because with `beforeApps: false` every app reads 
 
 ## Secrets prefetch
 
-`prefetch-secrets.ts` starts the distinct selected scopes (apps', the seed's, migrations',
-integrations') as soon as the start has planned its preparation (not in containers-only mode); it awaits only their CLI session before the claim, so an expired
-session stops it before any container ([secrets](./secrets.md)). Consumers await the shared cache
-and own their warn-once messages. Cancelling releases the CLI lock; a failed startup drains
-fetches. The `secrets` timing measures consumer waits, which can overlap other phases.
+`preflightStartSecrets` (`prefetch-secrets.ts`) fetches the distinct selected scopes (apps', the
+seed's, migrations', integrations') and stops the start on an expired login or a missing `required`
+key; [secrets](./secrets.md#fetching) says when. Consumers read the shared cache and own
+their warn-once messages. Cancelling releases the CLI lock; a failed startup drains fetches. The
+`secrets` timing measures consumer waits, which can overlap other phases.
 
 ## Logging selection
 

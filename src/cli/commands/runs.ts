@@ -11,21 +11,11 @@ import {
 	type RunEntry,
 	readLiveRuns,
 } from "../../core/run-registry";
-import { interpolateCliName } from "../../core/runtime-flags";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import type { RunsJson } from "../json-documents";
 import * as log from "../log";
 
-/**
- * `buncargo runs`: what is running on this machine.
- *
- * The human-readable half of the run registry, and the answer to "why does the
- * menu bar not show my project": if it is not here, the app cannot see it
- * either. `--json` is the same data the app reads, after pruning.
- *
- * Unlike `ls` this needs no container runtime, so it answers instantly and
- * still works with `--no-docker-autostart` or a stopped Docker.
- */
+/** The run registry as BuncargoBar reads it. Unlike `ls`, asks no container runtime. */
 async function showRuns(json: boolean): Promise<void> {
 	const [runs, leases] = await Promise.all([
 		readLiveRuns(),
@@ -94,13 +84,6 @@ function printRun(run: RunEntry, idle: string | undefined): void {
 		);
 		if (app.publicUrl) {
 			log.line(`      public: ${app.publicUrl}`);
-		}
-		if (app.integrations?.expo) {
-			log.line(
-				interpolateCliName(
-					`      simulator: bunx buncargo expo sim ${app.name}`,
-				),
-			);
 		}
 		if (app.exclusive) {
 			log.line(`      lease: ${app.exclusive}`);

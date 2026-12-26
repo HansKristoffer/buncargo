@@ -1,15 +1,13 @@
 import { applyProfileIntegrations } from "../config/integrations";
 import { resolveConfig } from "../config/resolve";
 import type {
+	AnyApps,
+	AnyLinks,
 	AnyProfileConfig,
-	AppConfig,
+	AnyServices,
 	ConfigEnvVarNames,
 	EnvValues,
 	GetEnvVarValue,
-	HostsOptionsLike,
-	LinkConfig,
-	PortAllocationMode,
-	ServiceConfig,
 } from "../types";
 import {
 	type CheckoutConfig,
@@ -22,7 +20,7 @@ import {
 } from "./checkout-view";
 import { resolveLinksFromRuns } from "./links";
 import { unallocatedPortsMessage } from "./port-exhaustion";
-import { asComputedUrls, findMonorepoRoot } from "./ports";
+import { findMonorepoRoot } from "./ports";
 import { readLiveRunsSync } from "./run-registry";
 
 /**
@@ -38,23 +36,14 @@ import { readLiveRunsSync } from "./run-registry";
  *
  * @example
  * ```typescript
- * // In vite.config.ts
  * import { getEnvVar } from 'buncargo/api'
  * import config from '../../dev.config'
  *
- * export default defineConfig(async ({ command }) => {
- *   const isDev = command === 'serve'
- *   const webPort = isDev ? getEnvVar(config, 'WEB_PORT') : undefined
- *   const apiUrl = getEnvVar(config, 'API_URL')
- *   const vitePort = getEnvVar(config, 'VITE_PORT')
- *   return {
- *     server: { port: webPort ?? vitePort, strictPort: true }
- *   }
- * })
+ * const webPort = getEnvVar(config, 'WEB_PORT')
  * ```
  */
 export function getEnvVar<
-	TServices extends Record<string, ServiceConfig>,
+	TServices extends AnyServices,
 	TApps extends object,
 	TEnv extends EnvValues,
 	TName extends ConfigEnvVarNames<TServices, TApps, TEnv> & string,
@@ -63,16 +52,10 @@ export function getEnvVar<
 		projectPrefix: string;
 		services: TServices;
 		apps?: TApps;
-		links?: Readonly<Record<string, LinkConfig>>;
+		links?: Readonly<AnyLinks>;
 		env?: (...args: never[]) => TEnv;
 		profiles?: Readonly<Record<string, AnyProfileConfig>>;
-		options?: {
-			envFiles?: readonly import("../types").EnvInputFile[];
-			worktreeIsolation?: boolean;
-			portMode?: PortAllocationMode;
-			hosts?: boolean | HostsOptionsLike;
-			primaryApp?: string;
-		};
+		options?: CheckoutConfig["options"];
 	},
 	name: TName,
 	options?: { profile?: string },
@@ -102,7 +85,7 @@ export function getEnvVar<
 		resolved.requireLocalHttps,
 	);
 	const served = live?.hostnames ? new Set(live.hostnames) : undefined;
-	const urls = asComputedUrls(namedUrls(view.plainUrls, hosts, served));
+	const urls = namedUrls(view.plainUrls, hosts, served);
 	const liveRuns = readLiveRunsSync();
 	const { links } = resolveLinksFromRuns(root, resolved.links, liveRuns);
 	const captured: Record<string, string> = Object.assign(
@@ -120,12 +103,9 @@ export function getEnvVar<
 	return envVars[name] as GetEnvVarValue<TEnv, TName>;
 }
 
-type AnyConfig = Omit<
-	CheckoutConfig<Record<string, ServiceConfig>, Record<string, AppConfig>>,
-	"services" | "apps"
-> & {
-	services: Record<string, ServiceConfig>;
-	apps?: Record<string, AppConfig>;
+type AnyConfig = Omit<CheckoutConfig, "services" | "apps"> & {
+	services: AnyServices;
+	apps?: AnyApps;
 };
 
 type EnvSnapshot = Readonly<Record<string, string | undefined>>;
@@ -151,14 +131,8 @@ const views = new WeakMap<
 		root: string;
 		profile: string | undefined;
 		env: EnvSnapshot;
-		resolved: CheckoutConfig<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		>;
-		view: CheckoutView<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		>;
+		resolved: CheckoutConfig;
+		view: CheckoutView;
 	}
 >();
 

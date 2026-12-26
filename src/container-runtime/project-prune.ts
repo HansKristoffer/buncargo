@@ -1,12 +1,9 @@
 /**
  * `buncargo prune --project`: this project's leftover stacks, and nothing else.
  *
- * The machine-wide prune can only say "no container and no run mentions this
- * volume's project", which is true of every project's leftovers alike. Here
- * the config and Git say which stacks are this project's, by exact name: the
- * names buncargo gives each checkout Git knows of, the deleted worktrees
- * included. Never a prefix match, which another project's or another
- * checkout's stack can share.
+ * The config and Git say which stacks are this project's, by the exact name
+ * buncargo gives each checkout Git knows of, deleted worktrees included. Never
+ * a prefix match, which another project's stack can share.
  *
  * Disposable: every checkout's `ci` stack, and every stack of a deleted
  * worktree. Kept, whatever its name: an existing checkout's dev stack (its

@@ -1,6 +1,9 @@
 import { isRecord } from "hanzio";
-import type { Guard } from "../../core/json-shape";
-import { keysChecked, SECRETS_KEYS, unknownKeyErrors } from "./key-tables";
+import { type Guard, isFiniteNumber } from "../../core/json-shape";
+import { type FieldCheck, SECRETS_KEYS } from "./key-tables";
+
+/** The path of `key` under `path`, which is empty for the config itself. */
+const at = (path: string, key: string) => (path ? `${path}.${key}` : key);
 
 export function createShapeChecks(errors: string[]) {
 	const record = (
@@ -20,31 +23,17 @@ export function createShapeChecks(errors: string[]) {
 		if (input !== undefined && !valid)
 			errors.push(`${path} must be ${expected}`);
 	};
-	/** An error per key of `input` that `table` does not list (see {@link unknownKeyErrors}). */
-	const unknownKeys = (
-		input: Record<string, unknown>,
-		path: string,
-		table: Parameters<typeof unknownKeyErrors>[2],
-		renamed?: Readonly<Record<string, string>>,
-	) => {
-		errors.push(...unknownKeyErrors(input, path, table, renamed));
-	};
 	const strings = (input: unknown): input is string[] =>
 		Array.isArray(input) &&
 		input.every((entry) => typeof entry === "string" && entry.length > 0);
 	const fields = (
 		input: Record<string, unknown>,
 		path: string,
-		keys: string[],
-		type: string,
+		keys: readonly string[],
+		type: "boolean" | "string" | "function",
 	) => {
 		for (const key of keys)
-			check(
-				input[key],
-				`${path}${key}`,
-				typeof input[key] === type,
-				`a ${type}`,
-			);
+			check(input[key], at(path, key), typeof input[key] === type, `a ${type}`);
 	};
 	/** An error per key of `input` that is no nonempty string, a missing one included. */
 	const nonemptyStrings = (
@@ -52,9 +41,38 @@ export function createShapeChecks(errors: string[]) {
 		path: string,
 		keys: readonly string[],
 	) => {
+		for (const key of keys) {
+			const value = input[key];
+			if (typeof value !== "string" || !value.trim())
+				errors.push(`${at(path, key)} must be a nonempty string`);
+		}
+	};
+	const stringLists = (
+		input: Record<string, unknown>,
+		path: string,
+		keys: readonly string[],
+		noun = "nonempty strings",
+	) => {
 		for (const key of keys)
-			if (typeof input[key] !== "string" || !input[key])
-				errors.push(`${path}.${key} must be a nonempty string`);
+			check(
+				input[key],
+				at(path, key),
+				strings(input[key]),
+				`an array of ${noun}`,
+			);
+	};
+	const choice = (
+		input: Record<string, unknown>,
+		path: string,
+		key: string,
+		choices: readonly string[],
+	) => {
+		const value = input[key];
+		if (value === undefined || choices.some((name) => name === value)) return;
+
+		const quoted = choices.map((name) => `"${name}"`);
+		const list = new Intl.ListFormat("en", { type: "disjunction" });
+		errors.push(`${at(path, key)} must be ${list.format(quoted)}`);
 	};
 	/**
 	 * Each object of the list `input`, with its own path: an error when
@@ -75,32 +93,48 @@ export function createShapeChecks(errors: string[]) {
 		check(
 			input,
 			path,
-			typeof input === "number" && Number.isFinite(input) && input > 0,
+			isFiniteNumber(input) && input > 0,
 			"a finite positive duration in milliseconds",
 		);
+	/**
+	 * An error per key of `input` that `table` does not list (what replaced it,
+	 * when it was renamed), and per value that is not of its key's type.
+	 */
+	const knownKeys = (
+		input: Record<string, unknown>,
+		path: string,
+		table: Readonly<Record<string, FieldCheck>>,
+		renamed: Readonly<Record<string, string>> = {},
+	) => {
+		const known = Object.keys(table);
+		for (const key of Object.keys(input)) {
+			if (known.includes(key)) continue;
+			const problem = renamed[key]
+				? `was renamed: use ${renamed[key]}`
+				: `is not an option (${known.join(", ")})`;
+			errors.push(`${at(path, key)} ${problem}`);
+		}
+
+		for (const [key, type] of Object.entries(table)) {
+			if (type === "duration") duration(input[key], at(path, key));
+			else if (type !== "shape") fields(input, path, [key], type);
+		}
+	};
 	const envValues = (input: unknown, path: string) => {
 		if (input === undefined || !record(input, path)) return;
 		for (const [name, item] of Object.entries(input))
 			check(
 				item,
 				`${path}.${name}`,
-				typeof item === "string" ||
-					(typeof item === "number" && Number.isFinite(item)),
+				typeof item === "string" || isFiniteNumber(item),
 				"a string or finite number",
 			);
 	};
 	/** A single `secrets` scope entry. */
 	const secretsScopeEntry = (input: unknown, path: string) => {
 		if (!record(input, path)) return;
-		unknownKeys(input, path, SECRETS_KEYS);
-		fields(input, `${path}.`, keysChecked(SECRETS_KEYS, "string"), "string");
-		for (const key of ["only", "exclude", "required"])
-			check(
-				input[key],
-				`${path}.${key}`,
-				strings(input[key]),
-				"an array of secret names",
-			);
+		knownKeys(input, path, SECRETS_KEYS);
+		stringLists(input, path, ["only", "exclude", "required"], "secret names");
 	};
 	/** A `secrets` scope (or layered list of scopes), at the config level or on an app. */
 	const secretsScope = (input: unknown, path: string) => {
@@ -124,10 +158,12 @@ export function createShapeChecks(errors: string[]) {
 		object,
 		record,
 		check,
-		unknownKeys,
+		knownKeys,
 		strings,
 		fields,
 		nonemptyStrings,
+		stringLists,
+		choice,
 		entries,
 		duration,
 		envValues,

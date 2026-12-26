@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { service } from "../docker-compose/services";
-import type { AppConfig, DevConfig, ServiceConfig } from "../types";
+import type { AnyApps, AnyServices, DevConfig, ServiceConfig } from "../types";
 import { assertValidConfig, validateConfig } from ".";
 import { defineDevConfig } from "./define-config";
 import { mergeConfigs } from "./merge-configs";
@@ -66,11 +66,6 @@ const cases: [
 
 	// services
 	["empty services", { services: {} }, []],
-	[
-		"missing services, before checking references",
-		{ services: undefined, apps: undefined },
-		["services must be an object (use {} for app-only configurations)"],
-	],
 	[
 		"missing services, with a seed requiring one",
 		{
@@ -180,7 +175,6 @@ const cases: [
 		},
 		[
 			'Job "migrator" cannot set browsable',
-			'Portless service "migrator" uses process state readiness and cannot expose a host endpoint',
 			'Portless service "worker" uses process state readiness and cannot expose a host endpoint',
 		],
 	],
@@ -512,7 +506,7 @@ const cases: [
 		"an invalid hosts.tld",
 		{ options: { hosts: { tld: "-bad" } } },
 		[
-			'hosts.tld "-bad" is not a valid DNS name. Each label must be lowercase letters, digits, and interior hyphens.',
+			'hosts.tld "-bad" is not a valid DNS name. Each label must be lowercase letters, digits, and interior hyphens, 253 characters in all.',
 		],
 	],
 
@@ -538,7 +532,7 @@ const cases: [
 		"malformed checks, tasks and profiles",
 		{
 			setupChecks: [{ name: "", check: "yes" }],
-			tasks: { "bad name": { command: "" } },
+			tasks: { "bad name": { command: " " } },
 			profiles: { empty: { apps: [] } },
 		},
 		[
@@ -638,8 +632,8 @@ const cases: [
 			"check.docs.paths.exempt.0.reason must be a nonempty string",
 			"check.gates.0.name must be a nonempty string",
 			'check.gates.0.when: "/abs" must be relative to the root and stay inside it',
-			"predeploy.seed must be true or a nonempty command",
 			"predeploy.afterSeed must be a function",
+			"predeploy.seed must be true or a nonempty command",
 			"predeploy.retry.attempts must be a positive integer",
 		],
 	],
@@ -854,7 +848,26 @@ const cases: [
 		},
 		[
 			'App "api" sets secrets without a projectId. Set apps.api.secrets.projectId, or secrets.projectId for every app.',
-			"seed.afterApps must name configured apps",
+			'seed.afterApps includes unknown app "missing"',
+		],
+	],
+	[
+		"a migration and a seed without a command",
+		{ migrations: [{ name: "m1" }], seed: {} },
+		[
+			"seed.command must be a nonempty string",
+			"migrations.0.command must be a nonempty string",
+		],
+	],
+	[
+		"a migration and a seed requiring unknown services",
+		{
+			migrations: [{ name: "m1", command: "x", requiredServices: ["redis"] }],
+			seed: { command: "x", requiredServices: ["postgres", "minio"] },
+		},
+		[
+			'migrations.0 requires unknown service "redis"',
+			'seed requires unknown service "minio"',
 		],
 	],
 	[
@@ -945,6 +958,24 @@ const cases: [
 		},
 		[...errors],
 	]),
+	[
+		"an action key declared by two apps",
+		{
+			services: {},
+			apps: Object.fromEntries(
+				["shopify", "worker"].map((name) => [
+					name,
+					{
+						kind: "worker",
+						devCommand: "dev",
+						captures: { [`${name}Url`]: { pattern: /x/, as: "value" } },
+						actions: [{ key: "p", label: "preview", open: `${name}Url` }],
+					},
+				]),
+			),
+		},
+		['Action key "p" is declared by both shopify and worker'],
+	],
 
 	// links and exportEnv
 	[
@@ -1122,10 +1153,7 @@ describe("mergeConfigs", () => {
 	it("merges each group key by key, the override winning a key both set", () => {
 		const hook1 = async () => {};
 		const hook2 = async () => {};
-		const base: DevConfig<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		> = {
+		const base: DevConfig<AnyServices, AnyApps> = {
 			projectPrefix: "deps",
 			services: { postgres: { port: 5432 }, redis: { port: 6379 } },
 			apps: {

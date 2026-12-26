@@ -1,4 +1,4 @@
-import { serviceContainerName } from "../container-runtime/container-name";
+import { pick } from "hanzio";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import { releaseLeases } from "../core/leases";
 import { externalStackProjectName } from "../core/ports";
@@ -9,6 +9,8 @@ import {
 	patchCurrentRun,
 	publishCurrentRun,
 	type RunSource,
+	runExports,
+	serviceEntries,
 } from "../core/run-publish";
 import {
 	buildRunEntryAsync,
@@ -18,29 +20,21 @@ import {
 	publishRun,
 	type RunHold,
 	type RunSeedEntry,
-	type RunServiceEntry,
 	type RunStackEntry,
 	releaseRun,
 	retireProjectRuns,
 } from "../core/run-registry";
 import { ensureWatchdog } from "../core/watchdog";
-import type { ResolvedApp } from "../types";
+import type { ClaimHoldOptions, ResolvedApp } from "../types";
 import { acquireStartLeases, type LeasePolicy } from "./app-leases";
 import type { DevEnvContext } from "./context";
+import type { DevEnvVarsApi } from "./env-vars";
 import { stacksForServices } from "./stacks";
 
 /**
- * A run's claim on its containers.
- *
- * Claiming is how a process says "these containers are mine": an entry in
- * `~/.buncargo/runs.json`, published *before* the first container exists so
- * the sweep can never see a fresh stack as unowned. Releasing marks the entry
- * finished and leaves it there, which is what the idle hold is measured from.
- *
- * The library claims too, not just the CLI. A `dev.start()` from a script
- * owns containers exactly as a `buncargo dev` does. The apps it spawns are
- * claimed the same way: their leases, and rows in the entry that `ls`, `stop` and
- * BuncargoBar read, published as `buncargo dev` publishes them.
+ * A run's claim on its containers and apps: an entry in `~/.buncargo/runs.json`,
+ * published *before* the first container exists so the sweep can never see a
+ * fresh stack as unowned. A released entry stays: the idle hold is measured from it.
  */
 export interface DevRunClaimApi {
 	/** The session this environment publishes under. Stable for its lifetime. */
@@ -48,30 +42,19 @@ export interface DevRunClaimApi {
 	/** When the current claim was published (epoch ms), or `undefined` before one. */
 	readonly claimedAt: number | undefined;
 	/**
-	 * Claim the selected services' containers for this process.
-	 *
-	 * Idempotent, so a script can claim first with its hold and `start()`
-	 * can claim again with the defaults without changing anything.
+	 * Claim the selected services' containers for this process. Idempotent, so a
+	 * script can claim first with its own hold and `start()` claim again.
 	 */
 	claimRun(options?: ClaimOptions): Promise<void>;
 	/** Release the claim: containers are held for the idle timeout, then removed. */
 	releaseRun(): Promise<void>;
 	/**
-	 * Drop the claim outright, after an explicit teardown.
-	 *
-	 * The containers are gone, so there is nothing to hold: this session's
-	 * entry goes, and so does any finished session for the same checkout
-	 * whose containers were all on this runtime (`heldOnlyOn`). Releasing
-	 * instead would leave entries for a later sweep to find empty.
-	 * `containersDown` says whether the teardown downed this runtime's
-	 * containers at all.
+	 * Drop the claim after an explicit teardown, with every finished session of
+	 * this checkout whose containers were all on this runtime (`heldOnlyOn`).
+	 * `containersDown`: whether the teardown downed this runtime's containers.
 	 */
 	retireRun(options: { containersDown: boolean }): Promise<void>;
-	/**
-	 * The named services came up and were waited for: their rows read `ready`.
-	 * The CLI's describe says so too; a library `start()` that spawns no apps
-	 * describes nothing, and its services read `starting` for the whole run.
-	 */
+	/** The named services came up and were waited for: their rows read `ready`. */
 	servicesReady(serviceKeys: readonly string[]): void;
 	/** Start the machine-wide watchdog unless it is already running. */
 	ensureWatchdog(): Promise<void>;
@@ -126,38 +109,10 @@ interface AppClaimOptions {
 	signal?: AbortSignal;
 }
 
-export interface ClaimOptions {
+interface ClaimOptions extends ClaimHoldOptions {
 	signal?: AbortSignal;
-	/** The hold asked for explicitly; `false` keeps the containers. */
-	idleTimeoutMs?: number | false;
-	/** The hold when neither this nor `options.autoShutdown` says one. */
-	defaultIdleTimeoutMs?: number | false;
 	/** Whether the run builds/runs in production mode. */
 	production?: boolean;
-}
-
-/**
- * How long a run's containers outlive it, or `undefined` to keep them for as
- * long as the checkout exists.
- *
- * An explicit request wins. Otherwise only a caller that brings a default
- * (the CLI, with its three minutes) gets a hold, and `options.autoShutdown`
- * overrides that default. A library `start()` brings none, so it keeps: a
- * script that brings a database up and ends is indistinguishable, to the
- * sweep, from one that crashed, and any hold would tear its containers down
- * seconds after a perfectly ordinary exit. A script that wants cleanup asks
- * with `claimRun({ idleTimeoutMs })` before starting.
- */
-export function resolveClaimHold(
-	options: ClaimOptions,
-	configured: number | false | undefined,
-): number | undefined {
-	const hold =
-		options.idleTimeoutMs ??
-		(options.defaultIdleTimeoutMs === undefined
-			? false
-			: (configured ?? options.defaultIdleTimeoutMs));
-	return hold === false ? undefined : hold;
 }
 
 /** What a run's claim reads of its environment. */
@@ -182,12 +137,14 @@ export type RunClaimContext = Pick<
 };
 
 /** What the run's entry carries beyond its environment's context. */
-export type RunEntryExtras = Pick<RunSource, "profile" | "exportedEnv">;
+export type RunEntryExtras = Pick<DevEnvVarsApi, "exportedEnv"> & {
+	profile?: string;
+};
 
 export function createRunClaimApi(
 	ctx: RunClaimContext,
 	extras: RunEntryExtras,
-	/** The environment, which the app rows are built from. */
+	/** The environment, which the app and service rows are built from. */
 	source: () => RunSource,
 ): DevRunClaimApi {
 	const sessionId = crypto.randomUUID();
@@ -229,71 +186,35 @@ export function createRunClaimApi(
 	let lastHold: RunHold | undefined;
 	let lastProduction = false;
 
-	/** What the entry exports, best-effort: a throwing `config.env` never aborts a claim or patch. */
-	function claimExports(): { exports?: Record<string, string> } {
-		try {
-			const exports =
-				extras.exportedEnv?.({
-					apps: Object.keys(listedApps),
-					services: ctx.selectedServiceKeys,
-					production: lastProduction,
-				}) ?? {};
-			return Object.keys(exports).length > 0 ? { exports } : {};
-		} catch {
-			return {};
-		}
-	}
+	const claimExports = () =>
+		runExports(() =>
+			extras.exportedEnv({
+				apps: Object.keys(listedApps),
+				services: ctx.selectedServiceKeys,
+				production: lastProduction,
+			}),
+		);
 
 	/**
 	 * The hold a claim asks for: the one named, or, when none is (a library
 	 * `start()`), the hold of a stack another run left in its hold, which
 	 * applies after this run ends too.
 	 */
-	async function claimHold(options: ClaimOptions): Promise<RunHold> {
+	async function claimHold({
+		idleTimeoutMs,
+		defaultIdleTimeoutMs,
+	}: ClaimOptions): Promise<RunHold> {
+		// `options.autoShutdown` is no hold for a library start: to the sweep a
+		// script that ends looks like a crash, and loses its containers at once.
 		const namesHold =
-			options.idleTimeoutMs !== undefined ||
-			options.defaultIdleTimeoutMs !== undefined;
+			idleTimeoutMs !== undefined || defaultIdleTimeoutMs !== undefined;
 		if (!namesHold) return lastHold ?? holdToInherit(await loadRuns(), ctx);
 
-		const ms = resolveClaimHold(options, ctx.config.options?.autoShutdown);
-		return ms === undefined
-			? CHECKOUT_HOLD
-			: { kind: "timed", ms, inherited: false };
-	}
-
-	function serviceEndpointFields(name: string) {
-		// A job or a portless service has no port, and so no URL.
-		const port = ctx.ports[name];
-		if (port === undefined) return {};
-		const loopbackUrl = ctx.loopbackUrls[name] ?? `http://localhost:${port}`;
-		return { port, url: ctx.urls[name] ?? loopbackUrl, loopbackUrl };
-	}
-
-	function serviceEntries(): RunServiceEntry[] {
-		return ctx.selectedServiceKeys.map((name) => {
-			const service = ctx.services[name];
-			return {
-				name,
-				kind: service.kind === "job" ? ("job" as const) : undefined,
-				...serviceEndpointFields(name),
-				status: "starting" as const,
-				// A stack's own CLI names its containers; `stop` cannot reach one.
-				...(service.kind === "external"
-					? { stack: service.stack }
-					: {
-							container: {
-								runtime: ctx.runtime.name,
-								binary: ctx.runtimeBinary,
-								service: service.serviceName,
-								name: serviceContainerName(
-									ctx.runtime.name,
-									ctx.projectName,
-									service,
-								),
-							},
-						}),
-			};
-		});
+		const { autoShutdown } = ctx.config.options ?? {};
+		const ms = idleTimeoutMs ?? autoShutdown ?? defaultIdleTimeoutMs;
+		return typeof ms === "number"
+			? { kind: "timed", ms, inherited: false }
+			: CHECKOUT_HOLD;
 	}
 
 	function stackEntries(): RunStackEntry[] {
@@ -358,7 +279,7 @@ export function createRunClaimApi(
 					options.signal,
 				)),
 				hold,
-				services: serviceEntries(),
+				services: serviceEntries(source(), ctx.selectedServiceKeys, "starting"),
 				...claimExports(),
 				...(stacks.length > 0 ? { stacks } : {}),
 			});
@@ -369,10 +290,7 @@ export function createRunClaimApi(
 		},
 
 		async releaseRun() {
-			// Not guarded on `claimed`: the CLI publishes app-only runs that the
-			// library never claimed, and those entries have to be withdrawn by
-			// the same call. The registry decides which of the two this is, from
-			// whether the entry owns services.
+			// Without a claim too: an app-only run's entry is withdrawn here.
 			claimedAt = undefined;
 			reportedReady.clear();
 			await releaseRun(sessionId);
@@ -396,11 +314,11 @@ export function createRunClaimApi(
 			for (const key of serviceKeys) reportedReady.add(key);
 
 			void patchCurrentRun(session, {
-				services: serviceKeys.map((name) => ({
-					name,
-					...serviceEndpointFields(name),
-					status: "ready" as const,
-				})),
+				// Only what readiness settles: an undefined field would overwrite
+				// what a describe recorded.
+				services: serviceEntries(source(), serviceKeys, "ready").map((row) =>
+					pick(row, ["name", "port", "url", "loopbackUrl", "status"]),
+				),
 				...claimExports(),
 			});
 		},
@@ -445,8 +363,15 @@ export function createRunClaimApi(
 				serviceNames: options.serviceNames,
 				attached: options.attached,
 				tasks: ctx.config.tasks,
-				production: lastProduction,
 				seedPlanned: options.seedPlanned,
+				suffix: ctx.projectSuffix,
+				profile: extras.profile,
+				exportedEnv: () =>
+					extras.exportedEnv({
+						apps: Object.keys(listed),
+						services: options.serviceNames,
+						production: options.production,
+					}),
 			});
 			return claimedApps;
 		},

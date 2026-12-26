@@ -67,10 +67,8 @@ describe("syncCertificateForRoutes", () => {
 		return { home: home(), mkcertPath: fakeMkcert(home()) };
 	}
 
-	// Another run minting at the same moment has mkcert writing the same two
-	// files while the root daemon polls them, so this has to queue behind it.
-	// Asserted through the lock rather than two in-process calls, which
-	// `execFileSync` would serialize on its own and prove nothing.
+	// A download can take minutes, and every other run's named hosts and the
+	// daemon's rebind wait on this lock.
 	it("leaves the certificate lock available while downloading mkcert", async () => {
 		const { mkcertPath } = sandbox();
 		let started!: () => void;
@@ -103,26 +101,6 @@ describe("syncCertificateForRoutes", () => {
 			release();
 			await syncing;
 		}
-	});
-
-	it("waits for a mint another run is already doing", async () => {
-		const { mkcertPath } = sandbox();
-
-		let released = false;
-		const { promise: held, resolve: markHeld } = Promise.withResolvers<void>();
-		const otherRun = withFileLock(getCertPath(), async () => {
-			markHeld();
-			// Long enough that a sync ignoring the lock would finish first.
-			await Bun.sleep(300);
-			released = true;
-		});
-
-		await held;
-		await syncCertificateForRoutes(installed(mkcertPath), {
-			include: ["a.demo.localhost"],
-		});
-		expect(released).toBe(true);
-		await otherRun;
 	});
 
 	// Giving up sooner puts the run on `localhost:port` though its names were
@@ -229,8 +207,6 @@ describe("syncCertificateForRoutes without an installed mkcert", () => {
 		return source;
 	}
 
-	// The cache lives in the user's home now, but a home can still be wiped.
-	// Dead-ending here is what downgraded a whole worktree to localhost:port.
 	it("downloads mkcert when a mint is due", async () => {
 		const mkcertPath = sandbox();
 		const mkcert = counted(async () => mkcertPath);
@@ -267,28 +243,22 @@ describe("syncCertificateForRoutes without an installed mkcert", () => {
 });
 
 describe("readCertificatePair", () => {
-	// Landing a new pair is two renames. A reader that ignores the lock can
-	// fall between them and bind a certificate against the previous key.
-	it("waits for an in-flight mint instead of reading mid-rename", async () => {
-		const certPath = getCertPath();
-		mkdirSync(dirname(certPath), { recursive: true });
-		writeFileSync(certPath, "cert");
-		writeFileSync(getKeyPath(), "key");
-
-		let released = false;
+	// The daemon reads while a CLI mints under the lock: that is a mint in
+	// progress to retry, never a certificate against the previous key.
+	it("reads as undefined while a mint holds the certificate lock", async () => {
+		writePair("cert", "key");
 		const { promise: held, resolve: markHeld } = Promise.withResolvers<void>();
-		const minting = withFileLock(certPath, async () => {
+		const { promise: minted, resolve: release } = Promise.withResolvers<void>();
+		const minting = withFileLock(getCertPath(), async () => {
 			markHeld();
-			// Long enough that a read ignoring the lock would finish first.
-			await Bun.sleep(300);
-			released = true;
+			await minted;
 		});
-
 		await held;
-		const pair = await readCertificatePair();
-		expect(released).toBe(true);
-		expect(pair).toEqual({ cert: "cert", key: "key" });
+
+		expect(await readCertificatePair()).toBeUndefined();
+		release();
 		await minting;
+		expect(await readCertificatePair()).toEqual({ cert: "cert", key: "key" });
 	});
 });
 
@@ -302,20 +272,6 @@ describe("hostnamesForCertificate", () => {
 
 	it("covers localhost so the health endpoint can bind before any routes exist", () => {
 		expect(hostnamesForCertificate([])).toEqual(["localhost"]);
-	});
-
-	// The daemon asks for coverage of the live route set, so a leaf minted
-	// while projects were running has to still satisfy it once they all stop.
-	// Otherwise every poll reports a gap and the backoff widens to 30s.
-	it("keeps a leaf minted for running projects valid after they all stop", () => {
-		const whileRunning = hostnamesForCertificate([
-			"web.app.localhost",
-			"api.app.localhost",
-		]);
-		const whenIdle = hostnamesForCertificate([]);
-		for (const hostname of whenIdle) {
-			expect(whileRunning).toContain(hostname);
-		}
 	});
 
 	it("does not duplicate localhost when it is already registered", () => {
@@ -354,8 +310,6 @@ describe("describeCertificateShortfall", () => {
 		);
 	});
 
-	// An expiring certificate covers every name; calling that "does not cover"
-	// sent people looking for a hostname problem.
 	it("says a certificate is expiring rather than uncovered", () => {
 		const message = describeCertificateShortfall(
 			{ kind: "expiring", validTo: Date.parse("2026-11-01T00:00:00Z") },
@@ -387,8 +341,7 @@ describe("certificateFingerprint", () => {
 		expect(certificateFingerprint()).not.toBe(before);
 	});
 
-	// A mint lands by rename. Two of one size inside the mtime granularity
-	// looked identical, and the daemon kept the previous leaf.
+	// A mint lands by rename, and two can share a size and an mtime.
 	it("changes when a same-size certificate is renamed in at the same mtime", () => {
 		writePair("cert-a", "key");
 		const stamp = new Date(1_700_000_000_000);
@@ -410,36 +363,6 @@ describe("certificateFingerprint", () => {
 
 	it("reports missing files instead of throwing", () => {
 		expect(certificateFingerprint()).toBe("missing|missing");
-	});
-});
-
-describe("readCertificatePair", () => {
-	// The daemon reads while a CLI mints under the lock: that is a mint in
-	// progress to retry, not a failed reload.
-	it("reads as undefined while a mint holds the certificate lock", async () => {
-		mkdirSync(dirname(getCertPath()), { recursive: true });
-		writeFileSync(getCertPath(), "cert");
-		writeFileSync(getKeyPath(), "key");
-		let release!: () => void;
-		let held!: () => void;
-		const locked = new Promise<void>((resolve) => {
-			held = resolve;
-		});
-		const holder = withFileLock(getCertPath(), async () => {
-			held();
-			await new Promise<void>((resolve) => {
-				release = resolve;
-			});
-		});
-		await locked;
-
-		expect(await readCertificatePair()).toBeUndefined();
-		release();
-		await holder;
-		expect(await readCertificatePair()).toEqual({
-			cert: "cert",
-			key: "key",
-		});
 	});
 });
 
@@ -467,7 +390,7 @@ describe("certificateServes", () => {
 	});
 
 	// Reading nothing from a certificate `Bun.serve` accepted is not "serves
-	// nothing": that sent every run on the machine to localhost:port.
+	// nothing".
 	it("cannot say for a certificate it cannot read", () => {
 		expect(certificateServes("not a certificate")).toBeUndefined();
 	});

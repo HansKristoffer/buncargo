@@ -1,9 +1,8 @@
-export { type ExecResult, execAsync } from "./exec";
+export { execAsync } from "./exec";
 export { isProcessAlive } from "./lifecycle";
 export {
 	type CheckoutStacks,
 	classifyPortOccupant,
-	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
 	formatPortOwner,
 	getPortOwner,

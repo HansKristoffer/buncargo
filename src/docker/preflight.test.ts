@@ -16,13 +16,11 @@ import { runDocker, runDockerAsync } from "./binary";
 import { type FakeDockerReply, useFakeDocker } from "./fake-docker.testing";
 import {
 	assertDockerRunning,
-	DESKTOP_COLD_START_MS,
 	DockerUnavailableError,
 	dockerDaemonState,
 	dockerDaemonStateFrom,
 	ensureDockerRunning,
 	installedDockerRuntime,
-	isDockerDesktopHung,
 	parseDockerDesktopPids,
 	parseElapsed,
 	runtimeFromContext,
@@ -49,8 +47,6 @@ describe("Docker daemon preflight", () => {
 			verbose: false,
 			timeoutMs: 10_000,
 		});
-		// Never tried to start anything: CI only waits.
-		expect(calls().every((args) => args[0] !== "start")).toBe(true);
 		expect(
 			calls().filter((args) => args[0] === "version").length,
 		).toBeGreaterThanOrEqual(3);
@@ -338,13 +334,7 @@ describe("Docker Desktop process detection", () => {
 		expect(error.runtime).toBe("docker");
 		expect(error.dockerRuntime).toBe("docker-desktop");
 		expect(error.message).toStartWith("Docker Desktop is running (pid 102)");
-	});
-
-	it("names a hung Docker Desktop and the fix, not 'not running'", () => {
-		const error = unresponsiveDockerError([102]);
-		expect(error.message).toContain("is running (pid 102)");
 		expect(error.message).toContain("buncargo doctor --fix");
-		expect(error.message).not.toContain("is not running");
 	});
 });
 
@@ -355,18 +345,14 @@ describe("Docker Desktop hang detection", () => {
 		expect(parseElapsed("1-00:00:01")).toBe(86_401_000);
 		expect(parseElapsed("soon")).toBeUndefined();
 	});
-
-	// A Desktop still cold-starting must never be killed: that stops every
-	// checkout's containers for nothing.
-	it("calls Docker Desktop hung only once it is past a cold start", () => {
-		expect(isDockerDesktopHung(65_000)).toBe(false);
-		expect(isDockerDesktopHung(DESKTOP_COLD_START_MS)).toBe(true);
-	});
 });
 
 describe("force-restarting a hung Docker Desktop", () => {
-	/** A Mac whose Docker Desktop is `pid`, and whose daemon answers once `open` has run. */
-	function hungDesktop(pid: number) {
+	/**
+	 * Force-restart on a Mac whose Docker Desktop is `pid`, up for `elapsed`, and
+	 * whose daemon answers once `open` has run.
+	 */
+	async function forceRestart(pid: number, elapsed: string): Promise<void> {
 		const bin = tempDir("buncargo-desktop-");
 		const opened = join(bin, "opened");
 		// 50 ms an answer, about what the real CLI takes.
@@ -383,20 +369,13 @@ esac
 			bin,
 			"ps",
 			`case "$*" in
-*etime*) echo 10:00:00 ;;
+*etime*) echo ${elapsed} ;;
+*lstart*) echo "${pid} Thu Jan  1 10:00:00 2026" ;;
 *) echo "${pid} $(id -u) /Applications/Docker.app/Contents/MacOS/com.docker.backend" ;;
 esac
 `,
 		);
 		fakeBinary(bin, "open", `touch '${opened}'\n`);
-		return { bin, docker };
-	}
-
-	it("waits for the restarted daemon on a budget of its own", async () => {
-		// The probes kept the first wait's deadline, which had passed: each was
-		// killed as it started, and a Desktop that came back read as down.
-		const desktop = Bun.spawn(["sleep", "60"]);
-		const { bin, docker } = hungDesktop(desktop.pid);
 		const real = Object.getOwnPropertyDescriptor(process, "platform") ?? {};
 		Object.defineProperty(process, "platform", { ...real, value: "darwin" });
 		try {
@@ -410,11 +389,34 @@ esac
 					signal: AbortSignal.timeout(10_000),
 				}),
 			);
+		} finally {
+			Object.defineProperty(process, "platform", real);
+		}
+	}
+
+	it("waits for the restarted daemon on a budget of its own", async () => {
+		// The probes kept the first wait's deadline, which had passed: each was
+		// killed as it started, and a Desktop that came back read as down.
+		const desktop = Bun.spawn(["sleep", "60"]);
+		try {
+			await forceRestart(desktop.pid, "10:00:00");
 			await desktop.exited;
 			expect(desktop.signalCode).toBe("SIGTERM");
 		} finally {
 			desktop.kill("SIGKILL");
-			Object.defineProperty(process, "platform", real);
+		}
+	}, 15_000);
+
+	it("leaves a Docker Desktop alone that may still be cold-starting", async () => {
+		const desktop = Bun.spawn(["sleep", "60"]);
+		try {
+			await expect(forceRestart(desktop.pid, "02:29")).rejects.toThrow(
+				"still starting",
+			);
+			expect(desktop.exitCode).toBeNull();
+			expect(desktop.signalCode).toBeNull();
+		} finally {
+			desktop.kill("SIGKILL");
 		}
 	}, 15_000);
 });

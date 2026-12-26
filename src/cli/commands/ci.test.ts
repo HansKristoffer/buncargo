@@ -268,10 +268,11 @@ it("holds a check slot from before the services start until teardown", async () 
 		.map((line) => JSON.parse(line) as { label: string });
 	expect(holders.map((holder) => holder.label)).toEqual(["ci true", "ci true"]);
 	expect(
-		existsSync(
+		readFileSync(
 			join(checkout.root, "home", ".buncargo", "check-slots", "0.lock"),
+			"utf8",
 		),
-	).toBe(false);
+	).toBe("");
 });
 
 it("pushes the Prisma schema instead of migrating with --schema=push", async () => {
@@ -299,6 +300,119 @@ it("prints what its own commands print on stderr, leaving stdout to the command"
 	expect(result.stderr).toContain("generated");
 	expect(result.stderr).toContain("seeded");
 	expect(result.stderr).toContain("Containers stopped");
+});
+
+describe("ci --seed", () => {
+	const TWO_SERVICES =
+		"{postgres:{port:5432,healthCheck:false},redis:{port:6379,healthCheck:false}}";
+	const APPS = ",apps:{api:{port:3000,devCommand:false}}";
+	const seedBlock = (rest = "") =>
+		`,seed:{command:'touch seeded; exit 7'${rest}}`;
+
+	for (const apps of [[], ["--apps=api"]]) {
+		it(`exits with a failed seed's code before the command without services${apps.map((flag) => ` and with ${flag}`).join("")}`, async () => {
+			const checkout = stubbedCheckout("ciseed", {
+				services: "{}",
+				config: APPS + seedBlock(",requiredServices:[]"),
+			});
+
+			const result = await checkout.run([
+				"--seed",
+				...apps,
+				"--",
+				"touch",
+				"ran",
+			]);
+
+			expect(result.exitCode).toBe(7);
+			expect(existsSync(join(checkout.root, "seeded"))).toBe(true);
+			expect(existsSync(join(checkout.root, "ran"))).toBe(false);
+		});
+
+		for (const { name, services, config, args = [], error } of [
+			{
+				name: "a config without a seed block",
+				services: "{}",
+				config: "",
+				error: "--seed needs a seed block",
+			},
+			{
+				name: "a seed with no service to run against",
+				services: "{}",
+				config: seedBlock(),
+				error: "this selection starts none",
+			},
+			{
+				name: "--services without what the seed needs",
+				services: TWO_SERVICES,
+				config: seedBlock(",requiredServices:['postgres']"),
+				args: ["--services=redis"],
+				error: "--seed needs postgres",
+			},
+		]) {
+			it(`refuses ${name}${apps.map((flag) => ` with ${flag}`).join("")} before anything starts`, async () => {
+				const checkout = stubbedCheckout("ciseed", {
+					services,
+					config: APPS + config,
+				});
+
+				const result = await checkout.run([
+					"--seed",
+					...args,
+					...apps,
+					"--",
+					"touch",
+					"ran",
+				]);
+
+				expect(result.exitCode).toBe(1);
+				expect(result.stderr).toContain(error);
+				expect(existsSync(join(checkout.root, "docker.log"))).toBe(false);
+				expect(existsSync(join(checkout.root, "ran"))).toBe(false);
+			});
+		}
+	}
+
+	it("exits with the code of a seed that failed after its afterApps", async () => {
+		const [port] = freePorts(1);
+		const checkout = stubbedCheckout("ciseed", {
+			services: "{}",
+			config: `,apps:{api:{port:${port},devCommand:'bun server.ts'}}${seedBlock(",afterApps:['api']")}`,
+		});
+		writeFileSync(
+			join(checkout.root, "server.ts"),
+			"Bun.serve({ port: Number(process.env.PORT), fetch: () => new Response() });",
+		);
+
+		const result = await checkout.run(["--seed", "--", "touch", "ran"]);
+
+		expect(result.exitCode).toBe(7);
+		expect(existsSync(join(checkout.root, "ran"))).toBe(false);
+	});
+
+	it("counts the services --services brings up through dependsOn", async () => {
+		const checkout = stubbedCheckout("ciseed", {
+			services:
+				"{postgres:{port:5432,healthCheck:false},redis:{port:6379,healthCheck:false,docker:{image:'redis',depends_on:['postgres']}}}",
+			config: ",seed:{command:'touch seeded',requiredServices:['postgres']}",
+		});
+
+		const result = await checkout.run(["--seed", "--services=redis"]);
+
+		expect(result.exitCode).toBe(0);
+		expect(existsSync(join(checkout.root, "seeded"))).toBe(true);
+	});
+
+	it("runs the seed even when seed.check says the data is there", async () => {
+		const checkout = stubbedCheckout("ciseed", {
+			config: ",seed:{command:'touch seeded',check:()=>false}",
+		});
+
+		const result = await checkout.run(["--seed"]);
+
+		expect(result.exitCode).toBe(0);
+		expect(existsSync(join(checkout.root, "seeded"))).toBe(true);
+	});
 });
 
 describe("ci --migrate-check", () => {

@@ -2,14 +2,13 @@ import { describe, expect, it } from "bun:test";
 import { homedir } from "node:os";
 import { resolveServices } from "../config/resolve";
 import { containerNameFor } from "../container-runtime/container-name";
-import { splitCommandLine } from "../core/shell-quote";
 import { buildComposeModel } from "../docker-compose";
 import {
 	BUNCARGO_LABELS,
 	serviceFingerprint,
 	serviceHashEnv,
 } from "../docker-compose/interpolate";
-import type { ComposeDocument, ServiceConfig } from "../types";
+import type { AnyServices, ComposeDocument } from "../types";
 import {
 	buildAppleRunPlan,
 	orderServices,
@@ -23,7 +22,7 @@ const IDENTITY = {
 	worktree: null,
 };
 
-function modelFor(services: Record<string, ServiceConfig>): ComposeDocument {
+function modelFor(services: AnyServices): ComposeDocument {
 	return buildComposeModel(resolveServices(services), undefined, IDENTITY);
 }
 
@@ -38,10 +37,7 @@ function planOf(model: ComposeDocument, env: Record<string, string> = {}) {
 	});
 }
 
-function planFor(
-	services: Record<string, ServiceConfig>,
-	env: Record<string, string> = {},
-) {
+function planFor(services: AnyServices, env: Record<string, string> = {}) {
 	return planOf(modelFor(services), env);
 }
 
@@ -55,40 +51,6 @@ function valuesOf(args: string[], flag: string): string[] {
 	}
 	return values;
 }
-
-describe("splitCommandLine", () => {
-	it("splits on whitespace", () => {
-		expect(splitCommandLine("  sleep   1 ")).toEqual(["sleep", "1"]);
-		expect(splitCommandLine("")).toEqual([]);
-	});
-
-	it("groups quoted runs into one word", () => {
-		expect(splitCommandLine(`sh -c "echo hi there"`)).toEqual([
-			"sh",
-			"-c",
-			"echo hi there",
-		]);
-		expect(splitCommandLine(`--flag='a b'`)).toEqual(["--flag=a b"]);
-	});
-
-	it("keeps an empty quoted argument", () => {
-		expect(splitCommandLine(`sh -c ""`)).toEqual(["sh", "-c", ""]);
-	});
-
-	it("treats single quotes as fully literal", () => {
-		expect(splitCommandLine(`'a\\b'`)).toEqual(["a\\b"]);
-	});
-
-	it("honors backslash escapes outside quotes", () => {
-		expect(splitCommandLine(`a\\ b`)).toEqual(["a b"]);
-		expect(splitCommandLine(`a\\"b`)).toEqual([`a"b`]);
-	});
-
-	it("only lets a backslash escape the four shell metacharacters in double quotes", () => {
-		expect(splitCommandLine(`"a\\nb"`)).toEqual([`a\\nb`]);
-		expect(splitCommandLine(`"a\\"b"`)).toEqual([`a"b`]);
-	});
-});
 
 describe("volumeNameFor", () => {
 	it("leaves long volume names alone so existing data stays reachable", () => {
@@ -129,6 +91,7 @@ describe("buildAppleRunPlan", () => {
 		expect(
 			valuesOf(withOverride.services[0]?.runArgs ?? [], "--publish"),
 		).toEqual(["127.0.0.1:5533:5432"]);
+		expect(withOverride.services[0]?.publishedPorts).toEqual([5533]);
 		expect(
 			valuesOf(withDefault.services[0]?.runArgs ?? [], "--publish"),
 		).toEqual(["127.0.0.1:5432:5432"]);
@@ -156,13 +119,18 @@ describe("buildAppleRunPlan", () => {
 		]);
 	});
 
-	it("resolves a relative bind mount against the root", () => {
+	it("mounts path sources resolved against the root, and keeps `.data` a named volume", () => {
 		const plan = planFor({
 			custom: {
 				port: 9000,
 				docker: {
 					image: "busybox",
-					volumes: ["./seed:/seed", "/etc/hosts:/etc/hosts"],
+					volumes: [
+						"./seed:/seed",
+						"/etc/hosts:/etc/hosts",
+						".:/app",
+						".data:/x",
+					],
 				},
 			},
 		});
@@ -172,8 +140,9 @@ describe("buildAppleRunPlan", () => {
 		expect(valuesOf(service.runArgs, "--volume")).toEqual([
 			"/repo/seed:/seed",
 			"/etc/hosts:/etc/hosts",
+			"/repo:/app",
+			"gey-main-.data:/x",
 		]);
-		expect(plan.volumes).toEqual([]);
 	});
 
 	it("passes environment and buncargo labels through", () => {
@@ -215,12 +184,6 @@ describe("buildAppleRunPlan", () => {
 		}
 	});
 
-	it("drops the compose healthcheck without warning about it", () => {
-		const plan = planFor({ postgres: { port: 5432 } });
-		expect(plan.services[0]?.runArgs.join(" ")).not.toContain("pg_isready");
-		expect(plan.unsupportedKeys).toEqual([]);
-	});
-
 	it("warns about nothing for the built-in presets", () => {
 		// mailpit and typesense both set `restart`, so warning on it would fire on
 		// every run for anyone using them.
@@ -260,14 +223,6 @@ describe("buildAppleRunPlan", () => {
 		expect(labels).toContain("team=core");
 		expect(labels).toContain("buncargo.project=gey-main");
 		expect(labels).toContain("buncargo.service=custom");
-	});
-
-	it("lists the host ports a service publishes", () => {
-		const plan = planFor(
-			{ postgres: { port: 5432 } },
-			{ POSTGRES_PORT: "15432" },
-		);
-		expect(plan.services[0]?.publishedPorts).toEqual([15432]);
 	});
 
 	it("translates resource limits, env files, capabilities, init and platform", () => {
@@ -324,8 +279,7 @@ describe("buildAppleRunPlan", () => {
 					ulimits: {
 						nofile: { soft: 1024, hard: 2048 },
 						nproc: 512,
-						// As a config that is plain JavaScript may write them.
-						core: { soft: 1 } as { soft: number; hard: number },
+						// As a config that is plain JavaScript may write it.
 						stack: "8192" as unknown as number,
 					},
 				},
@@ -339,24 +293,10 @@ describe("buildAppleRunPlan", () => {
 		expect(valuesOf(args, "--ulimit")).toEqual([
 			"nofile=1024:2048",
 			"nproc=512",
+			"stack=8192",
 		]);
 		// The entrypoint tail lands ahead of command, as compose prepends it.
 		expect(args.slice(-4)).toEqual(["busybox", "-c", "sleep", "1"]);
-	});
-
-	it("keeps a quoted argument together when splitting a string command", () => {
-		const plan = planFor({
-			custom: {
-				port: 9000,
-				docker: {
-					image: "busybox",
-					command: `sh -c "echo hi there" --flag='a b'`,
-				},
-			},
-		});
-		const args = plan.services[0]?.runArgs ?? [];
-
-		expect(args.slice(-4)).toEqual(["sh", "-c", "echo hi there", "--flag=a b"]);
 	});
 
 	it("expands ~ in a bind mount source", () => {
@@ -473,7 +413,7 @@ describe("orderServices", () => {
 		).toEqual(["db", "api"]);
 	});
 
-	it("falls back to declaration order on a cycle", () => {
+	it("starts every service of a cycle", () => {
 		expect(
 			orderServices({
 				a: { image: "busybox", depends_on: ["b"] },

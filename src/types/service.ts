@@ -1,3 +1,4 @@
+import type { BUILT_IN_SERVICE_ENV_VARS } from "../core/service-presets";
 import type { EnvValues } from "./config";
 
 /** A custom health check. */
@@ -35,35 +36,10 @@ export type ServiceEnvValueSource = "url" | "port" | "secondaryPort";
 /** The env vars a service declares, by name. */
 export type ServiceEnvVarMap = Record<string, ServiceEnvValueSource>;
 
-/**
- * Built-in env var aliases exposed by preset services.
- *
- * This is the canonical list of built-in presets: {@link DockerPresetName} is
- * its key set, and both the runtime env map and the compose builder registry
- * are pinned to it with `satisfies`.
- */
-export interface BuiltInServiceEnvVarMap {
-	postgres: {
-		DATABASE_URL: "url";
-	};
-	redis: {
-		REDIS_URL: "url";
-	};
-	clickhouse: {
-		CLICKHOUSE_URL: "url";
-		CLICKHOUSE_NATIVE_PORT: "secondaryPort";
-	};
-	mailpit: {
-		MAILPIT_URL: "url";
-		SMTP_PORT: "secondaryPort";
-	};
-	typesense: {
-		TYPESENSE_URL: "url";
-	};
-	minio: {
-		MINIO_URL: "url";
-	};
-}
+type BuiltInEnvVars = typeof BUILT_IN_SERVICE_ENV_VARS;
+
+/** The env vars each built-in preset derives. */
+export interface BuiltInServiceEnvVarMap extends BuiltInEnvVars {}
 
 /** Built-in Docker service presets. */
 export type DockerPresetName = keyof BuiltInServiceEnvVarMap;
@@ -86,11 +62,7 @@ export interface DockerComposeHealthcheckRaw {
 
 /** A raw Compose service (the escape hatch); any Compose key is accepted. */
 export interface DockerComposeServiceRaw {
-	/**
-	 * Never set. Present so {@link DockerServiceDefinition} is a discriminated
-	 * union: without it the index signature below would give `kind` a type that
-	 * overlaps `"preset"`, and `docker.kind === "preset"` would not narrow.
-	 */
+	/** Never set: without it the index signature would keep `docker.kind === "preset"` from narrowing. */
 	kind?: never;
 	image?: string;
 	container_name?: string;
@@ -114,13 +86,7 @@ export interface DockerComposeVolumeRaw {
 	[composeKey: string]: DockerComposeNode | undefined;
 }
 
-/**
- * The generated compose model: every service resolved, before serialization.
- *
- * Both backends consume this, Docker through the YAML rendered from it and
- * Apple by walking it directly, so it is the one description of a project's
- * stack.
- */
+/** The generated Compose model that both container runtimes run. */
 export type ComposeDocument = {
 	name?: string;
 	services: Record<string, DockerComposeServiceRaw>;
@@ -141,32 +107,15 @@ export interface DockerPresetServiceDefinition {
 	service?: DockerComposeServiceRaw;
 }
 
-/**
- * Docker service definition accepted by service config.
- *
- * Discriminated on `kind`: the `service.<preset>()` helpers return `kind:
- * "preset"`, while a raw Compose object (the manual escape hatch) never carries
- * `kind`. Narrow with `docker.kind === "preset"`.
- */
+/** A service's `docker`: a preset helper's result, or a raw Compose object. Narrow with `docker.kind === "preset"`. */
 export type DockerServiceDefinition =
 	DockerComposeServiceRaw | DockerPresetServiceDefinition;
 
-/**
- * One buncargo-labeled container, as reported by whichever runtime owns it.
- *
- * Both backends fill this from their own inventory command, so `ls`, `status`,
- * `doctor` and `stop-all` render identically no matter which one is active.
- */
+/** One buncargo-labeled container, as either runtime reports it. */
 export interface BuncargoContainer {
 	id: string;
 	name: string;
-	/**
-	 * The runtime's own word for the state: `running`, `exited`, `paused`.
-	 *
-	 * Distinct from {@link BuncargoContainer.status}, which is for people:
-	 * deciding anything from `Up 3 minutes` means parsing prose, and the
-	 * sweep's "every container is stopped" rule hangs off this answer.
-	 */
+	/** The runtime's own word for the state (`running`, `exited`, `paused`): decide from this, never from `status`. */
 	state: string;
 	/** The runtime's human-readable status line, for display only. */
 	status: string;
@@ -180,14 +129,9 @@ export interface BuncargoContainer {
 }
 
 /**
- * A volume a runtime is holding, as far as its listing can say.
- *
- * `project` comes from Compose's own label. Buncargo deliberately adds no
- * labels of its own here: Compose compares a volume's configuration against
- * the file and prompts "exists but doesn't match configuration in compose
- * file. Recreate (data will be lost)?". That prompt hangs a non-interactive
- * run and offers to destroy a database. Prune learns what it knows about a
- * volume without touching its definition.
+ * A volume a runtime is holding. Buncargo adds no labels of its own to one:
+ * Compose would see a changed definition and prompt to recreate the volume,
+ * which hangs a non-interactive run and offers to destroy a database.
  */
 export interface BuncargoVolume {
 	name: string;
@@ -202,38 +146,19 @@ export interface PortContainerOwner {
 	name: string;
 	composeProject?: string;
 	/**
-	 * The checkout that created it, from buncargo's `buncargo.root` label.
-	 *
-	 * Absent on containers buncargo did not create. Compose's own
-	 * `com.docker.compose.project.working_dir` is not read: any stack run from
-	 * the checkout carries it, an integration's or the user's own included,
-	 * and those are not buncargo's to remove.
+	 * The checkout that created it, from the `buncargo.root` label; absent on
+	 * containers buncargo did not create. Compose's `working_dir` label is no
+	 * proof: any stack run from the checkout carries it.
 	 */
 	root?: string;
-	/**
-	 * Which backend reported it.
-	 *
-	 * Set when the owner was found outside the runtime this project selected,
-	 * so the message can say "a Docker container is holding it" rather than
-	 * naming the daemon process that happens to hold the socket.
-	 */
+	/** Which backend reported it, when it is not the runtime this project selected. */
 	runtime?: ContainerRuntimeName;
 }
 
-/**
- * Container runtime backend that runs the generated service model.
- *
- * `"docker"` drives `docker compose`; `"apple"` translates the same model into
- * Apple `container` invocations (macOS on Apple silicon only).
- */
+/** Container runtime backend: Docker Compose, or Apple `container` (macOS on Apple silicon only). */
 export type ContainerRuntimeName = "docker" | "apple";
 
-/**
- * Runtime selection accepted from config, env and CLI.
- *
- * `"auto"` picks Apple `container` when it is installed (starting its system
- * service if it is down), and Docker otherwise.
- */
+/** `"auto"` picks Apple `container` when it is installed, and Docker otherwise. */
 export type ContainerRuntimeSelection = ContainerRuntimeName | "auto";
 
 /** Compose generation and container runtime options (`docker`). */
@@ -251,10 +176,9 @@ export interface DockerComposeGenerationOptions {
 	/** Absolute path to the runtime binary, overriding the PATH lookup */
 	binary?: string;
 	/**
-	 * Shell command that starts a Docker daemon buncargo cannot start itself:
-	 * the plain Linux engine, e.g. in a VM without a service manager. Run
-	 * when the daemon is down and auto-start applies; buncargo then waits for
-	 * it. Ignored for runtimes it starts on its own (OrbStack, Docker Desktop).
+	 * Shell command that starts a Docker daemon buncargo cannot start itself,
+	 * such as the plain Linux engine. Run when the daemon is down and auto-start
+	 * applies.
 	 */
 	startCommand?: string;
 }
@@ -288,18 +212,14 @@ export interface ServiceConfigBase<
 	/** Protocol for recipient sharing; apps default to HTTP, presets infer it, custom services default to TCP. */
 	exposeProtocol?: "http" | "tcp";
 	/**
-	 * Whether this service serves a browser-openable HTTP UI eligible for a
-	 * named `.localhost` host. Defaults to `true` when `exposeProtocol: "http"`
-	 * is explicitly set, or for HTTP presets without credentials or `urlTemplate`.
+	 * Whether it serves a web page, and so gets a named `.localhost` host.
+	 * Default: true with `exposeProtocol: "http"`, and for HTTP presets without
+	 * credentials or a `urlTemplate`.
 	 */
 	browsable?: boolean;
 	/** Optional secondary port (e.g., ClickHouse native protocol) */
 	secondaryPort?: number;
-	/**
-	 * Host address its ports are published on. Default: `"127.0.0.1"`, this
-	 * machine only. `"0.0.0.0"` lets other machines reach it, e.g. a database
-	 * opened from another computer.
-	 */
+	/** Host address its ports are published on. Default: `"127.0.0.1"`; `"0.0.0.0"` lets other machines reach it. */
 	bind?: string;
 	/** Health check: built-in name, custom function, or disabled (false) */
 	healthCheck?: BuiltInHealthCheck | HealthCheckFn | false;
@@ -310,14 +230,14 @@ export interface ServiceConfigBase<
 	/** Docker Compose service name (defaults to the key name) */
 	serviceName?: string;
 
-	// Built-in URL template options, an alternative to `urlTemplate`: when set,
-	// a built-in template is chosen by the service's name.
+	// Only a preset reads these; a custom container sets its image's environment
+	// and `urlTemplate`.
 
-	/** Database name (for postgres, mysql, clickhouse). Enables built-in URL template. */
+	/** Database name. */
 	database?: string;
-	/** Username (default: 'postgres' for postgres, 'root' for mysql, 'default' for clickhouse) */
+	/** Username. Default: 'postgres' for postgres, 'default' for clickhouse. */
 	user?: string;
-	/** Password (default: 'postgres' for postgres, 'root' for mysql, 'clickhouse' for clickhouse) */
+	/** Password. Default: 'postgres' for postgres, 'clickhouse' for clickhouse. */
 	password?: string;
 	/** Query parameters appended to a built-in connection URL (e.g. `{ sslmode: "disable" }`). */
 	urlParams?: Readonly<Record<string, string>>;
@@ -331,11 +251,7 @@ export interface ServiceConfigBase<
 	afterPreparation?: boolean;
 	/** Docker Compose service definition (preset helper or raw escape hatch) */
 	docker?: DockerServiceDefinition;
-	/**
-	 * Provided by an integration's stack (`BuncargoIntegration.stacks`) instead
-	 * of the generated Compose file: buncargo allocates its port, URL and env,
-	 * and starts the stack when the service is selected.
-	 */
+	/** Run by an integration's stack instead of the generated Compose file: buncargo allocates its port, URL and env. */
 	external?: ExternalServiceConfig;
 }
 
@@ -365,3 +281,6 @@ export type ServiceConfig<
 				urlTemplate?: never;
 		  }
 	);
+
+/** A config's services with their keys unknown. */
+export type AnyServices = Record<string, ServiceConfig>;

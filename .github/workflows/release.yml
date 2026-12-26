@@ -1,9 +1,4 @@
-# Releasing on merge (docs/releasing.md).
-#
-# Release Please keeps one PR open on main proposing the next CLI and/or
-# BuncargoBar version from conventional PR titles. Merging it creates the tags
-# and GitHub releases. This run publishes the CLI and menu bar directly.
-# The relay deployment gates clients. No workflow listens for the tags.
+# See docs/releasing.md. No workflow listens for the tags this creates.
 name: Release
 
 on:

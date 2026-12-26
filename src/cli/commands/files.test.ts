@@ -1,8 +1,7 @@
 import { beforeEach, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NOT_CI, useTempDirs } from "../../core/test-env.testing";
+import { git, NOT_CI, useTempDirs } from "../../core/test-env.testing";
 import { runCli } from "../cli.testing";
 
 const tempDir = useTempDirs();
@@ -12,10 +11,8 @@ let dir: string;
 function checkout(name: string): string {
 	const root = join(dir, name);
 	mkdirSync(root);
-	spawnSync("git", ["init", "-q"], { cwd: root });
-	spawnSync("git", ["remote", "add", "origin", "git@github.com:Acme/App.git"], {
-		cwd: root,
-	});
+	git(root, "init", "-q");
+	git(root, "remote", "add", "origin", "git@github.com:Acme/App.git");
 	writeFileSync(join(root, ".gitignore"), ".env*\n.buncargo/\n");
 	writeFileSync(
 		join(root, "dev.config.ts"),

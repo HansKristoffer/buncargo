@@ -2,22 +2,6 @@ import { pollUntil } from "../core/deadline";
 import { runSync } from "../core/process/exec";
 import { isTcpPortOpen } from "../core/tcp-probe";
 
-/**
- * Expo apps, and the iOS simulator that shows one per checkout.
- *
- * Expo Go and a development build are shells: the JavaScript comes from
- * whichever Metro a deep link names. Two worktrees are therefore two Metro
- * ports plus two simulator devices, one per worktree, each opened on its own
- * `exp://127.0.0.1:<port>`. A device is created by cloning the one the user
- * already works in, so the development build installed there comes along;
- * the name records which checkout it belongs to, so the next `sim` finds it.
- *
- * The launch URL mirrors Expo CLI's own choice: the development build when it
- * is installed on the device, else Expo Go. `simctl openurl` exits 0 for a
- * scheme nothing handles, so this is decided from `simctl listapps` rather
- * than from the exit code.
- */
-
 import {
 	chooseLaunchUrl,
 	type OpenSimulatorInput,
@@ -62,7 +46,13 @@ function installedApps(udid: string): Set<string> {
 	return new Set(Array.from(matches, (match) => match[1]));
 }
 
-/** Boot this checkout's simulator, cloning it first if needed, and open the app on Metro. */
+/**
+ * Boot this checkout's simulator and open the app on Metro. The first call
+ * clones it from the developer's device, so its development build comes along.
+ *
+ * `simctl openurl` exits 0 for a scheme nothing handles, so `listapps`
+ * decides the launch URL, never the exit code.
+ */
 export async function openExpoSimulator(
 	input: OpenSimulatorInput,
 ): Promise<{ url: string; device: string }> {

@@ -25,9 +25,6 @@ describe("createThrottledFailureLog", () => {
 		expect(lines).toEqual(["reload failed: a"]);
 	});
 
-	// The point of the throttle: a certificate gap names the hostnames it is
-	// missing, so identical-message filtering alone lets every route change
-	// through.
 	it("suppresses distinct causes inside the interval", () => {
 		const { lines, log, advance } = harness();
 		log.report("reload failed: missing a");

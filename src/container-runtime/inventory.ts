@@ -9,9 +9,6 @@ import type { ContainerRuntimeAdapter } from "./types";
 /**
  * Whether a container is up: live in `isContainerLive`'s sense, so a paused
  * or restarting container still holds its stack, its ports and its claim.
- *
- * Reads the state rather than searching the human status line: `Up 3
- * minutes` and `Exited (0) 2 hours ago` can both contain the same word.
  */
 export function isContainerUp(container: BuncargoContainer): boolean {
 	return isContainerLive(parseContainerState(container.state));

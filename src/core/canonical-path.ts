@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 /**
  * Canonical absolute path for comparing checkout roots across symlinks
@@ -15,6 +15,18 @@ export function canonicalCheckoutPath(
 		return realpathSync(resolved);
 	} catch {
 		return resolved;
+	}
+}
+
+/** Resolve `path` through its nearest existing ancestor so symlinked roots (macOS `/var` -> `/private/var`) match for not-yet-written files. */
+export function realpathThroughAncestor(path: string): string {
+	const resolved = resolve(path);
+	try {
+		return realpathSync(resolved);
+	} catch {
+		const parent = dirname(resolved);
+		if (parent === resolved) return resolved;
+		return join(realpathThroughAncestor(parent), relative(parent, resolved));
 	}
 }
 

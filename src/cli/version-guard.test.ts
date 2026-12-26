@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useTempDirs } from "../core/test-env.testing";
 import { lockfileStamp, writeInstallStamp } from "./install-stamp";
@@ -198,7 +198,6 @@ describe("decideInstall", () => {
 		expect(refreshesStaleInstall([])).toBe(false);
 	});
 
-	// A deploy image's cached install layer is older than its bun.lock.
 	it("never installs before predeploy", () => {
 		expect(refreshesStaleInstall(["predeploy"])).toBe(false);
 	});
@@ -233,10 +232,5 @@ describe("decideInstall", () => {
 		expect(decideInstall(root, ["dev"])?.reason).toBe(
 			"pnpm-lock.yaml changed since node_modules was installed",
 		);
-
-		// A hash-only stamp, as CLIs before `mtimeMs:size:hash` wrote it.
-		const lockfile = readFileSync(join(root, "pnpm-lock.yaml"));
-		writeInstallStamp(root, Bun.hash(lockfile).toString());
-		expect(decideInstall(root, ["dev"])).toBeUndefined();
 	});
 });

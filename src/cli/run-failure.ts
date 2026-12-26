@@ -7,12 +7,8 @@ import { SeedFailedError } from "../environment/seed-startup";
 import { toCliError } from "./errors";
 
 /**
- * Why a dev run failed, as one block at the end of its output.
- *
- * Agents read `dev | tail`, so the cause cannot sit above a long warning or
- * be left out (a failed seeder, an app's `MISSING_SECRETS`). The block names
- * what failed in one line, shows that step's last lines, the setup checks
- * that warned, and what to run next.
+ * Why a dev run failed, as one block at the end of its output: agents read
+ * `dev | tail`, so the cause cannot sit above a long warning.
  */
 export interface RunFailure {
 	/** Machine-readable code for common actionable failure classes. */
@@ -29,7 +25,6 @@ export interface RunFailure {
 	next: readonly string[];
 }
 
-/** How many of the failing step's last lines the block shows. */
 export const FAILURE_OUTPUT_LINES = 20;
 
 /** What the dev flow knows when it fails, filled in as it goes. */
@@ -62,17 +57,6 @@ function failedApp(
 	return [...states.keys()].find((app) => states.get(app)?.state === "failed");
 }
 
-function classifyFailureCode(
-	error: unknown,
-	app: string | undefined,
-): RunFailureCode | undefined {
-	if (isTaggedError(error) && error.failureCode !== undefined) {
-		return error.failureCode;
-	}
-	if (app !== undefined) return "APP_FAILED";
-	return undefined;
-}
-
 /** The block for an error that ended a dev run. */
 export function describeDevFailure(
 	error: unknown,
@@ -100,8 +84,9 @@ export function describeDevFailure(
 	const [cause, ...rest] = message.split("\n");
 	const { output } = context;
 	const app = output && failedApp(error, output.states);
+	const ownCode = isTaggedError(error) ? error.failureCode : undefined;
 	const failure: RunFailure = {
-		code: classifyFailureCode(error, app),
+		code: ownCode ?? (app === undefined ? undefined : "APP_FAILED"),
 		cause,
 		step: app,
 		output: rest,

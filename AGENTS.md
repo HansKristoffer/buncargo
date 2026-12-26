@@ -30,7 +30,7 @@ Before finishing, check which surfaces apply and cover all of them:
 - **Machine contracts:** `--json` (`src/cli/json-documents.ts`), exit codes, and `buncargo help agents`.
 - **Reverse states:** Every way in needs a way out and a way to inspect it (claim/release/stop, setup/uninstall, takeover/reuse).
 - **Integrations:** Expo, Shopify, Supabase and Firebase reach core only via `BuncargoIntegration` hooks.
-- **Docs:** Each user fact lives once in `docs/reference.md` (the readme summarizes and links); add `docs/migration.md` for breaking changes and rewrite affected `docs/internals/` notes in place (never append). `src/cli/commands/check/repo-docs.test.ts` checks every link, anchor and backticked path.
+- **Docs:** Each user fact lives once in `docs/reference.md` (the readme summarizes and links); add `docs/migration.md` for breaking changes and rewrite affected `docs/internals/` notes in place (never append). A note holds only what spans modules or a trap the source does not show, never what a function's own comment says. `src/cli/commands/check/repo-docs.test.ts` checks every link, anchor and backticked path.
 
 ## Context pointers (read before changing a subsystem)
 

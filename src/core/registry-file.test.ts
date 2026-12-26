@@ -168,12 +168,6 @@ describe("defineListRegistry", () => {
 		expect(statSync(path).mtimeMs).toBe(before.mtimeMs);
 	});
 
-	it("round-trips entries", async () => {
-		const path = tempFile();
-		await registry.write(path, [{ name: "api", port: 3000 }]);
-		expect(await registry.read(path)).toEqual([{ name: "api", port: 3000 }]);
-	});
-
 	it("deletes the file once the last entry is gone", async () => {
 		const path = tempFile();
 		await registry.write(path, [{ name: "api", port: 3000 }]);

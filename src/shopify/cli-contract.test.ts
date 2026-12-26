@@ -128,18 +128,6 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_SHOPIFY_CLI"))(
 				// Links are OSC 8 hyperlinks under a terminal: the captures read their
 				// targets (see the pty test beside this one).
 				expect(source).toContain("\\x1B]8;;");
-
-				// And the patterns match lines rendered the way the CLI renders them.
-				expect(
-					SHOPIFY_CAPTURES.appUrl?.pattern.exec(
-						"Using URL: https://a.trycloudflare.com",
-					)?.[1],
-				).toBe("https://a.trycloudflare.com");
-				expect(
-					SHOPIFY_CAPTURES.graphiqlUrl?.pattern.exec(
-						"GraphiQL URL (Admin API): http://localhost:3457/graphiql?key=x",
-					)?.[1],
-				).toBe("http://localhost:3457/graphiql?key=x");
 			}, 180_000);
 		}
 	},

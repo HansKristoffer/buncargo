@@ -17,13 +17,8 @@ import {
 	useTempDirs,
 	useTempHome,
 } from "../core/test-env.testing";
+import type { DevConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
-
-// A CI runner's directory persists between jobs, and a claim lives as long as
-// its directory: claims of throwaway environments filled every block of the
-// machine and stayed. Its teardown gives the block back and keeps the claim,
-// the record of whose project its volumes are; a developer's dev checkout
-// keeps its block while it is stopped.
 
 useTempHome();
 useEnv({ ...NOT_CI, BUNCARGO_PORT_OFFSET: undefined });
@@ -49,7 +44,7 @@ function claimState(key: string): "holds" | "released" | "none" {
 	return offsetClaimHoldsBlock(claim) ? "holds" : "released";
 }
 
-function checkout() {
+function checkout(config: Partial<DevConfig> = {}) {
 	const root = join(scratch, "runner-9", "app");
 	mkdirSync(root, { recursive: true });
 	const env = createDevEnvironment(
@@ -58,6 +53,7 @@ function checkout() {
 			services: { postgres: { port: 5432 } },
 			docker: { runtime: "docker", binary: fakeDocker() },
 			options: { verbose: false },
+			...config,
 		},
 		{ root },
 	);
@@ -95,18 +91,11 @@ it("gives a dev environment's block back when it is stopped in CI", async () => 
 });
 
 it("claims a block again for Prisma once a stop gave the last one back", async () => {
-	const root = join(scratch, "runner-9", "app");
-	mkdirSync(root, { recursive: true });
-	const ci = createDevEnvironment(
-		{
-			projectPrefix: "gey",
-			services: { postgres: { port: 5432, healthCheck: false } },
-			docker: { runtime: "docker", binary: fakeDocker() },
-			prisma: {},
-			options: { verbose: false },
-		},
-		{ root },
-	).withSuffix(CI_PROJECT_SUFFIX);
+	const { root, env } = checkout({
+		services: { postgres: { port: 5432, healthCheck: false } },
+		prisma: {},
+	});
+	const ci = env.withSuffix(CI_PROJECT_SUFFIX);
 	const key = offsetClaimKey(root, CI_PROJECT_SUFFIX);
 	await ci.prepareStartAsync();
 	await ci.stop({ verbose: false, removeVolumes: true });
@@ -163,35 +152,22 @@ it("keeps the block a run claimed while the stop checked for runs", async () => 
 });
 
 it("keeps the block another run of the environment claimed during the teardown", async () => {
-	const root = join(scratch, "runner-9", "app");
-	mkdirSync(root, { recursive: true });
-	const config = {
-		projectPrefix: "gey",
-		services: { postgres: { port: 5432 } },
-		docker: { runtime: "docker" as const, binary: fakeDocker() },
-		options: { verbose: false },
-	};
-	const next = createDevEnvironment(config, { root }).withSuffix(
-		CI_PROJECT_SUFFIX,
-	);
+	const next = checkout().env.withSuffix(CI_PROJECT_SUFFIX);
 	// The next job of this directory allocates while this one tears down,
 	// before it has published its run.
-	const ci = createDevEnvironment(
-		{
-			...config,
-			hooks: {
-				beforeStop: async () => {
-					setSystemTime(new Date(Date.now() + 60_000));
-					try {
-						await next.prepareStartAsync();
-					} finally {
-						setSystemTime();
-					}
-				},
+	const { root, env } = checkout({
+		hooks: {
+			beforeStop: async () => {
+				setSystemTime(new Date(Date.now() + 60_000));
+				try {
+					await next.prepareStartAsync();
+				} finally {
+					setSystemTime();
+				}
 			},
 		},
-		{ root },
-	).withSuffix(CI_PROJECT_SUFFIX);
+	});
+	const ci = env.withSuffix(CI_PROJECT_SUFFIX);
 	await ci.prepareStartAsync();
 	const key = offsetClaimKey(root, CI_PROJECT_SUFFIX);
 

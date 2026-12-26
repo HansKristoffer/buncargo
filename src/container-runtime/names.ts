@@ -1,13 +1,7 @@
 import { isOneOf, typedSwitch } from "hanzio";
 import type { ContainerRuntimeName, ContainerRuntimeSelection } from "../types";
 
-/**
- * Runtime names and the selection guard, kept free of any adapter import.
- *
- * Config validation needs the guard, and every adapter needs the names; a
- * shared leaf module keeps `src/config` from pulling in the runtimes it is
- * only validating a string against.
- */
+/** Imports no adapter: `src/config` validates a runtime name against this. */
 
 const CONTAINER_RUNTIME_NAMES = ["docker", "apple"] as const;
 

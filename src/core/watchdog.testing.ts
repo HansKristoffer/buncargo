@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pollUntil } from "./deadline";
 import { isProcessAlive } from "./process/lifecycle";
 import { readProcessIdentityAsync } from "./process-identity";
 import { buncargoVersion } from "./version";
@@ -44,8 +45,8 @@ export async function stopWatchdog(): Promise<void> {
 		return;
 	}
 
-	const deadline = Date.now() + 5000;
-	while (isProcessAlive(owner.pid) && Date.now() < deadline) {
-		await Bun.sleep(20);
-	}
+	await pollUntil(() => !isProcessAlive(owner.pid), {
+		timeoutMs: 5000,
+		intervalMs: 20,
+	});
 }

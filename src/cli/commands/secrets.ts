@@ -4,12 +4,11 @@ import {
 	type CollectedScope,
 	describeScope,
 	fetchScopeSecrets,
-	isScopeList,
 	missingKeys,
 	requiredSecretKeys,
 	resolveScopes,
 } from "../../core/secrets/index";
-import { primaryScope } from "../../core/secrets/scope";
+import { mergeSecretsConfig, primaryScope } from "../../core/secrets/scope";
 import { plural } from "../../core/style";
 import { internalsOf } from "../../environment/internals";
 import { loadDevEnv } from "../../loader";
@@ -19,6 +18,7 @@ import { CliError } from "../errors";
 import type { SecretsCheckJson } from "../json-documents";
 import * as log from "../log";
 import { configSecretScopes } from "../secrets-scopes";
+import { assertConfiguredApps } from "../validate-dev-start";
 
 /**
  * `secrets check`'s exit codes, one meaning each. 1 is any failure to run the
@@ -39,26 +39,14 @@ async function listSecrets(
 ): Promise<number> {
 	const env = await loadDevEnv({ profile });
 
-	if (app !== undefined && !env.apps[app]) {
-		const names = Object.keys(env.apps);
-		const known =
-			names.length > 0
-				? `Apps in dev.config.ts: ${names.join(", ")}.`
-				: "dev.config.ts has no apps.";
-		throw new CliError(`Unknown app "${app}". ${known}`);
+	if (app !== undefined) {
+		assertConfiguredApps(Object.keys(env.apps), [app], "--app");
 	}
 
 	const config = app === undefined ? env.secrets : env.apps[app]?.secrets;
-	const overridden =
-		config && environment
-			? isScopeList(config)
-				? config.map((entry, index) =>
-						index === 0 || entry.environment === undefined
-							? { ...entry, environment }
-							: entry,
-					)
-				: { ...config, environment }
-			: config;
+	const overridden = environment
+		? mergeSecretsConfig(config, { environment })
+		: config;
 	const scopeDefaults =
 		app === undefined || environment !== undefined ? undefined : env.secrets;
 	const scopes = overridden ? resolveScopes(overridden, scopeDefaults) : [];
@@ -100,7 +88,7 @@ async function listSecrets(
 		}
 	}
 	for (const key of keys) {
-		const source = secretSource(key, values, computed, effective);
+		const source = secretSource(key, computed, effective);
 		log.line(`  ${key.padEnd(width)}  ${source}`);
 	}
 
@@ -183,14 +171,13 @@ export const secretsCommand = defineGroup({
 /** Where the value the app gets for `key` comes from, or `missing` when it gets none. */
 function secretSource(
 	key: string,
-	values: Record<string, string>,
 	computed: Record<string, string>,
 	effective: Record<string, string | undefined>,
 ): string {
 	if (!effective[key]) return "missing";
 	if (computed[key] !== undefined) return "computed";
 	if (process.env[key] !== undefined) return "env override";
-	return values[key] ? "infisical" : "missing";
+	return "infisical";
 }
 
 /** What to change in dev.config.ts so `app` has a scope to list. */
@@ -232,13 +219,7 @@ function describeFailure(error: unknown): ScopeFailure {
 
 async function checkSecrets(json: boolean, profile?: string): Promise<number> {
 	const env = await loadDevEnv({ profile });
-	const scopes = configSecretScopes({
-		root: env.root,
-		secrets: env.secrets,
-		apps: env.apps,
-		tasks: internalsOf(env).config.tasks,
-		integrations: env.integrations,
-	});
+	const scopes = configSecretScopes(env, internalsOf(env).config.tasks);
 	const checks = await Promise.all(
 		scopes.map(async (entry): Promise<ScopeCheck> => {
 			try {

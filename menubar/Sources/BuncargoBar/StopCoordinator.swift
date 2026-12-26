@@ -2,18 +2,11 @@ import AppKit
 import Combine
 import Foundation
 
-/// Running `buncargo stop`, owned by the app rather than a view.
-///
-/// The work lives here, not in the menu view. The view is transient by design;
-/// anything it owns can be deallocated mid-flight the moment the popover
-/// closes. This object is a `@StateObject` on the `App`, so it outlives every
-/// popover.
+/// Runs the menu's CLI commands. Owned by ``AppModel``, not a view: closing the
+/// popover would deallocate a view's work mid-flight.
 @MainActor
 final class StopCoordinator: ObservableObject {
-    /// Last failure, shown inline while the popover is open.
-    @Published var notice: String?
-    /// Targets with a stop already in flight, so a second click while the
-    /// first is still running does not spawn a second `buncargo stop`.
+    /// Commands still running, so a second click does not start one twice.
     @Published private(set) var inFlight: Set<String> = []
 
     private unowned let store: RunStore
@@ -22,88 +15,53 @@ final class StopCoordinator: ObservableObject {
         self.store = store
     }
 
-    private func key(_ run: Run, _ target: String?) -> String {
-        "\(run.id)#\(target ?? "--all")"
-    }
-
-    func isStopping(_ run: Run, _ target: String?) -> Bool {
-        inFlight.contains(key(run, target))
+    private func key(_ run: Run, _ command: [String]) -> String {
+        "\(run.id)#\(command.joined(separator: " "))"
     }
 
     /// Stop, no questions asked.
     ///
     /// Always `--force`: the CLI's gates (attached app, an app another terminal
     /// started, a whole run) are there for a terminal prompt, and a click here
-    /// already said yes.
+    /// already said yes. Exit 2, no such target, is a registry simply behind.
     func request(run: Run, target: String?) {
-        let token = key(run, target)
-        guard !inFlight.contains(token) else { return }
-        inFlight.insert(token)
-        notice = nil
-
-        Task { [weak self] in
-            let outcome = await StopCommand.run(run, target: target, force: true)
-            guard let self else { return }
-            self.inFlight.remove(token)
-
-            switch outcome {
-            case .stopped:
-                self.store.reload()
-            case .notFound:
-                // Already gone: the registry is simply behind.
-                self.store.reload()
-            case .refused(let message), .failed(let message):
-                self.notice = message
-                self.report(message)
-            }
-        }
+        start(run, ["stop", target, "--force"].compactMap { $0 }, named: "stop", succeeding: [0, 2])
     }
 
-    /// Boot the checkout's simulator and open its Expo app. Booting takes
-    /// seconds, so the button is guarded like a stop is.
+    /// Boot the checkout's simulator and open its Expo app.
     func openSimulator(run: Run, app: String) {
-        let token = key(run, "sim:\(app)")
-        guard !inFlight.contains(token) else { return }
-        inFlight.insert(token)
-        notice = nil
-
-        Task { [weak self] in
-            let failure = await SimulatorCommand.run(run, app: app)
-            guard let self else { return }
-            self.inFlight.remove(token)
-            if let failure {
-                self.notice = failure
-                self.report(failure, title: "buncargo expo sim failed")
-            }
-        }
+        start(run, ["expo", "sim", app], named: "expo sim")
     }
 
     func isRunningTask(_ run: Run, _ task: String) -> Bool {
-        inFlight.contains(key(run, "task:\(task)"))
+        inFlight.contains(key(run, ["run", task]))
     }
 
-    /// Run a config task. Tasks can take minutes, so a second click while one
-    /// is running is ignored rather than starting it twice.
     func runTask(run: Run, task: String) {
-        let token = key(run, "task:\(task)")
-        guard !inFlight.contains(token) else { return }
-        inFlight.insert(token)
-        notice = nil
+        start(run, ["run", task], named: "run \(task)", scoped: false)
+    }
 
-        Task { [weak self] in
-            let failure = await TaskCommand.run(run, task: task)
-            guard let self else { return }
-            self.inFlight.remove(token)
+    private func start(
+        _ run: Run, _ command: [String], named name: String, scoped: Bool = true,
+        succeeding: Set<Int32> = [0]
+    ) {
+        let token = key(run, command)
+        guard inFlight.insert(token).inserted else { return }
+
+        Task {
+            let failure = await BuncargoCommand.run(
+                run, command, scoped: scoped, succeeding: succeeding)
+            inFlight.remove(token)
             if let failure {
-                self.notice = failure
-                self.report(failure, title: "buncargo run \(task) failed")
+                report(failure, title: "buncargo \(name) failed")
+            } else {
+                store.reload()
             }
         }
     }
 
-    /// A failure has to survive the popover closing, which is where an inline
-    /// message goes to die.
-    private func report(_ message: String, title: String = "buncargo stop failed") {
+    /// An alert, because it outlives the popover.
+    private func report(_ message: String, title: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message

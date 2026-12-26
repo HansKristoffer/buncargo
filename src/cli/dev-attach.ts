@@ -1,4 +1,4 @@
-import { existsSync, type FSWatcher, readdirSync, watch } from "node:fs";
+import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getErrorMessage, typedSwitch } from "hanzio";
 import { environmentOpenUrl } from "../core/app-url";
@@ -10,7 +10,6 @@ import {
 	type LogCursor,
 	type LogFileLine,
 	listRunLogDirs,
-	logsRoot,
 	readLogLines,
 } from "../core/process/app-logs";
 import {
@@ -37,9 +36,10 @@ import type {
 	ResolvedApp,
 	ResolvedEgressGuardConfig,
 } from "../types";
+import { RESTART_TIMEOUTS } from "./commands/restart";
 import { createStopSink, STOP_EXIT, stopTarget } from "./commands/stop";
 import { leftOutApps } from "./dev-late-start";
-import { appActions, formatTuiInfoLines, hostsModeLabel } from "./dev-output";
+import { appActions, formatTuiInfoLines } from "./dev-output";
 import {
 	awaitRestartReply,
 	awaitRestartTaken,
@@ -50,12 +50,10 @@ import type { SidebarNotice } from "./tui/render";
 
 /** Bytes read of each log file on attach, so a long run opens at once. */
 const INITIAL_LOG_BYTES = 512 * 1024;
-/** Reads the log files again in case `fs.watch` missed an append. */
+/** How often the run's log files are read. */
 const LOG_POLL_MS = 300;
 /** Scrollback per app pane in the attached viewer (matches PTY panes). */
 const ATTACHED_TAIL_LINES = 3_000;
-const RESTART_TAKEN_MS = 5_000;
-const RESTART_ANSWER_MS = 10_000;
 
 /** What ended an attached TUI session: the user quit, or chose to take over here. */
 export type AttachOutcome = "quit" | "takeover";
@@ -222,10 +220,7 @@ export function startRunLogTail(
 	output: RunOutput,
 ) {
 	const cursors = new Map<string, LogCursor>();
-	const findDir = () =>
-		listRunLogDirs(root).findLast((dir) => isSessionLogDir(dir, sessionId));
 	let logDir: string | undefined;
-	let watcher: FSWatcher | undefined;
 
 	const emit = (app: string, line: LogFileLine): void => {
 		const parsed = Date.parse(line.time);
@@ -240,7 +235,11 @@ export function startRunLogTail(
 
 	/** Every file's new lines, merged by time on the first read of a file. */
 	const read = (): void => {
+		logDir ??= listRunLogDirs(root).findLast((dir) =>
+			isSessionLogDir(dir, sessionId),
+		);
 		if (!logDir) return;
+
 		const fresh: Array<{ app: string; line: LogFileLine }> = [];
 		for (const file of listLogFiles(logDir)) {
 			const app = basename(file, ".log");
@@ -259,43 +258,14 @@ export function startRunLogTail(
 		for (const { app, line } of fresh) emit(app, line);
 	};
 
-	const watchDir = (dir: string): void => {
-		watcher?.close();
-		watcher = undefined;
-		if (!existsSync(dir)) return;
-		try {
-			watcher = watch(dir, { persistent: false }, () => poll());
-			watcher.on("error", () => {
-				watcher?.close();
-				watcher = undefined;
-			});
-		} catch {
-			// The poll keeps reading when `fs.watch` cannot attach.
-		}
-	};
-
-	const poll = (): void => {
-		if (!logDir) {
-			logDir = findDir();
-			if (!logDir) return;
-			watchDir(logDir);
-		}
-		read();
-	};
-
-	poll();
-	if (!logDir) watchDir(logsRoot(root));
-	const timer = setInterval(poll, LOG_POLL_MS);
-	timer.unref?.();
+	read();
+	const timer = setInterval(read, LOG_POLL_MS);
+	timer.unref();
 
 	return {
 		/** The running instance's log directory, once it exists on disk. */
 		dir: () => logDir,
-		stop: () => {
-			clearInterval(timer);
-			watcher?.close();
-			watcher = undefined;
-		},
+		stop: () => clearInterval(timer),
 	};
 }
 
@@ -395,7 +365,7 @@ export async function attachToExistingRun(input: {
 		const taken = await awaitRestartTaken(
 			root,
 			sessionId,
-			RESTART_TAKEN_MS,
+			RESTART_TIMEOUTS.takenMs,
 			watching.signal,
 		);
 		if (!taken) {
@@ -405,7 +375,8 @@ export async function attachToExistingRun(input: {
 			);
 		}
 		const answer = await awaitRestartReply(root, sessionId, id, {
-			answerMs: RESTART_ANSWER_MS + (row?.stopGraceMs ?? DEFAULT_STOP_GRACE_MS),
+			answerMs:
+				RESTART_TIMEOUTS.answerMs + (row?.stopGraceMs ?? DEFAULT_STOP_GRACE_MS),
 			queuedUntil: Number.POSITIVE_INFINITY,
 			runAlive: async () => connected,
 			onQueued: () => {},
@@ -517,7 +488,7 @@ export async function attachToExistingRun(input: {
 						root: env.root,
 						portOffset: env.portOffset,
 						profile: latestRun.profile,
-						hostsMode: hostsModeLabel(env.hosts),
+						hosts: env.hosts,
 						egressGuard: input.egressGuard,
 						...runEndpoints(env, latestRun),
 						serviceKeys:

@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { SetupCheck } from "../types";
 import { childProcessEnv } from "./child-env";
+import { sharedRead } from "./read-scope";
 import { lookupOnPath } from "./tool-binary";
 import { isVersionInRange, parseVersion } from "./version";
 
@@ -21,8 +23,16 @@ export interface CliTool {
 	installed(dirs: readonly string[]): boolean;
 	/** The version `bin` reports, or undefined when it cannot run. */
 	version(bin: string, cwd: string): Promise<string | undefined>;
-	/** Whether `version` is in the tested range. */
-	isTested(version: string): boolean;
+	/** Warns when the version cannot be read or is outside the tested range. */
+	testedVersionCheck(
+		label: string,
+		overrides?: {
+			/** The binary, when not the one {@link resolve} finds in the root. */
+			bin: (root: string) => string;
+			/** The version without running the binary, when that is known. */
+			installedVersion: (root: string) => string | undefined;
+		},
+	): SetupCheck;
 	/** The environment every run of this CLI gets. */
 	env(): NodeJS.ProcessEnv;
 }
@@ -76,7 +86,7 @@ export function cliTool(options: {
 		return lookupOnPath(name, env());
 	};
 
-	return {
+	const tool: CliTool = {
 		resolve: (dirs) => find(dirs) ?? name,
 		installed: (dirs) => find(dirs) !== undefined,
 		async version(bin, cwd) {
@@ -100,9 +110,33 @@ export function cliTool(options: {
 				return undefined;
 			}
 		},
-		isTested: (version) => isVersionInRange(version, tested.min, tested.below),
+		testedVersionCheck: (label, overrides) => ({
+			name: `${label} CLI version is tested`,
+			fast: false,
+			severity: "warning",
+			check: async ({ root }) => {
+				const bin = overrides?.bin(root) ?? tool.resolve([root]);
+				const version =
+					overrides?.installedVersion(root) ??
+					(await sharedRead(`${name}:version:${root}:${bin}`, () =>
+						tool.version(bin, root),
+					));
+				if (!version) {
+					const command = [name, ...versionArgs].join(" ");
+					return { ok: false, detail: `\`${command}\` failed` };
+				}
+
+				return (
+					isVersionInRange(version, tested.min, tested.below) || {
+						ok: false,
+						detail: `${label} CLI ${version} is outside the tested range (${tested.min} and newer, below ${tested.below})`,
+					}
+				);
+			},
+		}),
 		env,
 	};
+	return tool;
 }
 
 /**

@@ -11,45 +11,20 @@ import {
 } from "./resolve";
 
 describe("resolveContainerRuntimeSelection", () => {
-	it("defaults to docker so existing projects are untouched", () => {
-		expect(resolveContainerRuntimeSelection({ env: {} })).toBe("docker");
-	});
-
-	it("reads config.docker.runtime", () => {
+	it.each([
+		["defaults to docker", undefined, undefined, undefined, "docker"],
+		["reads the config", undefined, undefined, "apple", "apple"],
+		["prefers the environment", undefined, "docker", "apple", "docker"],
+		["prefers the flag over both", "auto", "docker", "apple", "auto"],
+		["ignores an empty variable", undefined, "  ", "apple", "apple"],
+	] as const)("%s", (_name, flag, variable, runtime, expected) => {
 		expect(
 			resolveContainerRuntimeSelection({
-				docker: { runtime: "apple" },
-				env: {},
+				flag,
+				docker: { runtime },
+				env: { BUNCARGO_CONTAINER_RUNTIME: variable },
 			}),
-		).toBe("apple");
-	});
-
-	it("lets the environment override the config", () => {
-		expect(
-			resolveContainerRuntimeSelection({
-				docker: { runtime: "apple" },
-				env: { BUNCARGO_CONTAINER_RUNTIME: "docker" },
-			}),
-		).toBe("docker");
-	});
-
-	it("lets the flag override the environment", () => {
-		expect(
-			resolveContainerRuntimeSelection({
-				flag: "auto",
-				docker: { runtime: "apple" },
-				env: { BUNCARGO_CONTAINER_RUNTIME: "docker" },
-			}),
-		).toBe("auto");
-	});
-
-	it("ignores an empty environment value", () => {
-		expect(
-			resolveContainerRuntimeSelection({
-				docker: { runtime: "apple" },
-				env: { BUNCARGO_CONTAINER_RUNTIME: "  " },
-			}),
-		).toBe("apple");
+		).toBe(expected);
 	});
 
 	it("names the source when a value is invalid", () => {
@@ -75,8 +50,7 @@ describe("resolveContainerRuntime", () => {
 	});
 
 	it("picks Apple under auto whenever it is installed, running or not", () => {
-		// After a reboot Apple's service is down; picking Docker then would
-		// move the project onto Docker's volumes.
+		// After a reboot Apple's service is down.
 		expect(
 			resolveContainerRuntime({
 				flag: "auto",
@@ -129,23 +103,23 @@ describe("resolveContainerRuntimeBinary", () => {
 	});
 });
 
+const tempDir = useTempDirs();
+
+function recordingBinary() {
+	const root = tempDir("buncargo-runtime-binary-");
+	const log = join(root, "calls.log");
+	const binary = fakeBinary(
+		root,
+		"container",
+		`echo "$@" >> '${log}'\nexit 1\n`,
+	);
+	return {
+		binary,
+		calls: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
+	};
+}
+
 describe("containerRuntimeCandidates", () => {
-	const tempDir = useTempDirs();
-
-	function recordingBinary() {
-		const root = tempDir("buncargo-runtime-binary-");
-		const log = join(root, "calls.log");
-		const binary = fakeBinary(
-			root,
-			"container",
-			`echo "$@" >> '${log}'\nexit 1\n`,
-		);
-		return {
-			binary,
-			calls: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
-		};
-	}
-
 	/** What the Docker candidate executed while listing. */
 	async function dockerListCalls(env: NodeJS.ProcessEnv, calls: () => string) {
 		const docker = containerRuntimeCandidates({ env }).find(
@@ -180,13 +154,15 @@ describe("containerRuntimeCandidates", () => {
 });
 
 describe("containerRuntimeForEnv", () => {
-	it("rebuilds the runtime an environment resolved", () => {
-		// The binary has to survive the round trip, or a project pinning one gets
-		// a different `docker` from `status`, `doctor` and prisma than from `dev`.
+	it("rebuilds the runtime an environment resolved, its pinned binary included", async () => {
+		const { binary, calls } = recordingBinary();
 		const runtime = containerRuntimeForEnv({
-			containerRuntime: "apple",
-			containerRuntimeBinary: "/opt/bin/container",
+			containerRuntime: "docker",
+			containerRuntimeBinary: binary,
 		});
-		expect(runtime.name).toBe("apple");
+
+		expect(runtime.name).toBe("docker");
+		await expect(runtime.containers()).rejects.toThrow();
+		expect(calls()).not.toBe("");
 	});
 });

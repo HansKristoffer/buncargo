@@ -1,13 +1,13 @@
-import type { AppConfig, AppOptions } from "./app";
+import type { AnyApps, AppOptions } from "./app";
 import type { DevConfig, EnvValues } from "./config";
-import type { LinkConfig, ResolvedLinkConfig } from "./links";
+import type { AnyLinks, ResolvedLinkConfig } from "./links";
 import type {
+	AnyServices,
 	BuiltInHealthCheck,
 	DockerComposeServiceRaw,
 	DockerPresetName,
 	HealthCheckFn,
 	ResolvedMinioBucket,
-	ServiceConfig,
 	ServiceEnvValueSource,
 	UrlBuilderFn,
 } from "./service";
@@ -151,22 +151,14 @@ interface ResolvedContainerService
 	afterPreparation: boolean;
 }
 
-/** A container with no host endpoint: ready when its process is up. */
-interface ResolvedPortlessService extends ResolvedServiceBase {
-	kind: "portless";
-	port?: undefined;
-	secondaryPort?: undefined;
-	expose: false;
-	healthCheck: false;
-	healthTimeout: number;
-	credentials?: ServiceCredentials;
-	docker: ResolvedDocker;
-	afterPreparation: boolean;
-}
-
-/** A container run to completion on every start. */
-interface ResolvedJobService extends ResolvedServiceBase {
-	kind: "job";
+/**
+ * A container with no host endpoint: `portless` is ready when its process is
+ * up, `job` runs to completion on every start.
+ */
+interface ResolvedEndpointlessService<
+	Kind extends "portless" | "job",
+> extends ResolvedServiceBase {
+	kind: Kind;
 	port?: undefined;
 	secondaryPort?: undefined;
 	expose: false;
@@ -188,8 +180,8 @@ interface ResolvedExternalService
 
 export type ResolvedService =
 	| ResolvedContainerService
-	| ResolvedPortlessService
-	| ResolvedJobService
+	| ResolvedEndpointlessService<"portless">
+	| ResolvedEndpointlessService<"job">
 	| ResolvedExternalService;
 
 /** A service the generated Compose file runs. */
@@ -218,23 +210,8 @@ export interface ResolvedEgressGuardConfig {
 	readonly apps?: readonly string[];
 }
 
-/**
- * A config with its integrations applied, validated, and its services and
- * apps resolved: what a dev environment holds. `TServices` and `TApps` stay
- * the declared ones, for the computed key types.
- */
-export type ResolvedDevConfig<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
-	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
-> = Omit<
-	DevConfig<TServices, TApps, TEnv, TLinks>,
-	"services" | "apps" | "links" | "egressGuard"
-> & {
+/** The fields `resolveConfig` replaces or adds on a declared config. */
+export interface ResolvedFields<TServices, TApps> {
 	services: ResolvedServices<TServices>;
 	apps: ResolvedApps<TApps>;
 	links?: Readonly<Record<string, ResolvedLinkConfig>>;
@@ -242,4 +219,20 @@ export type ResolvedDevConfig<
 	/** Set when the active profile restricts the config to a subset of apps (expanded with dependencies). */
 	activeApps?: ReadonlySet<string>;
 	requireLocalHttps?: boolean;
-};
+}
+
+/**
+ * A config with its integrations applied, validated, and its services and
+ * apps resolved: what a dev environment holds. `TServices` and `TApps` stay
+ * the declared ones, for the computed key types.
+ */
+export type ResolvedDevConfig<
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
+	TEnv extends EnvValues = EnvValues,
+	TLinks extends AnyLinks = AnyLinks,
+> = Omit<
+	DevConfig<TServices, TApps, TEnv, TLinks>,
+	"services" | "apps" | "links" | "egressGuard"
+> &
+	ResolvedFields<TServices, TApps>;

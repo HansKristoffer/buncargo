@@ -16,40 +16,37 @@ of these anywhere else has written a second owner: flag it and name the first.
 | A service's or app's kind, preset and defaults | `resolveConfig` in `src/config/resolve.ts` |
 | The env-name stem of a service or app key | `envName` in `src/core/ports.ts` |
 | Where state files live | `src/core/state-paths.ts` |
+| Whether one path is inside another | `isInside` (`isPathInside` when symlinks matter) in `src/core/state-paths.ts` |
 | A child process's environment | `src/core/child-env.ts` |
 | Running a command to completion and reading what it printed | `runSync` / `execAsync` in `src/core/process/exec.ts` (both count toward `--timing`) |
-| Asking git something | `git` in `src/core/git.ts` |
+| Asking git something | `git` in `src/core/git.ts` (tests: `git` and `commitRepo` in `src/core/test-env.testing.ts`) |
 | Waiting until a condition holds, with a deadline and backoff policy | `pollUntil` / `pollWith` / `exponentialBackoff` in `src/core/deadline.ts` (tests: `until` and `createTestClock` in `src/core/test-env.testing.ts`) |
-| Monotonic and wall clocks for deadlines, timers and watchers | `Clock` (`MONOTONIC_CLOCK`, `WALL_CLOCK`) in `src/core/clock.ts` |
+| The signals that end a run, and holding Ctrl-C back from it | `onRunSignal` and `holdInterrupt` in `src/core/process/run-signals.ts` |
+| The clock of code whose tests drive time (other code uses `performance.now()` and `remainingTime`) | `Clock` (`MONOTONIC_CLOCK`, `WALL_CLOCK`) in `src/core/clock.ts` |
 | Structured domain error tags, failure codes and cancellation classification | `TaggedError`, `CancelledError`, `isCancellation`, `isTimeoutError` and `RUN_FAILURE_CODES` in `src/core/errors.ts` |
 | LIFO resource scopes, backpressured background tasks and per-key async serialization | `ResourceScope`, `withScope`, `startBackgroundTask`, `acquireChecked` and `KeyedSerializer` in `src/core/scope.ts` |
 | A count with its noun in output (`2 apps`) | `plural` in `src/core/style.ts` |
 | Terminal colors and whether stdout gets them | `pc` and `colorEnabled` in `src/core/colors.ts` |
 | A one-shot SHA-256 hex digest (a multi-part one is a `Bun.CryptoHasher`) | `sha256Hex` in `src/core/sha256.ts` |
-| Replacing a file other processes may read | `writeFileAtomicSync` / `writeFileAtomic` in `src/core/registry-file.ts` |
 | Asking the user | `src/core/prompt.ts` |
 | The `docker` binary | `src/docker/binary.ts`, over the runner both runtimes share (`src/container-runtime/runtime-cli.ts`) |
 | Asking the Docker Engine without the `docker` binary | `askDockerEngine` in `src/docker/engine.ts`, on the socket `dockerUnixSocketPath` names |
-| The `tailscale` binary | `src/core/hosts/tailscale-cli.ts` |
-| The Tailscale Serve entries buncargo adds | `src/core/hosts/tailscale-serve.ts` |
+| The `tailscale` binary, and the Serve entries buncargo adds | `src/core/hosts/tailscale-cli.ts`, `src/core/hosts/tailscale-serve.ts` |
 | buncargo's package root and version | `src/core/version.ts` |
 | Reading and extending `.gitignore` | `src/core/gitignore.ts` |
 | Whether a checkout is deleted (only `ENOENT` or `ENOTDIR` is) | `src/core/checkout-presence.ts` |
-| Who removed a stack or volume, or stopped a service | `src/core/removal-log.ts` |
+| Who removed a stack or volume, or stopped a service or a run | `src/core/removal-log.ts` |
 | A checkout's `buncargo env set` overrides | `src/core/env-overrides.ts` |
 | Canonical checkout path resolution across symlinks | `src/core/canonical-path.ts` |
 | Cross-repo links, pins (`.buncargo/links.json`), link readiness fingerprints and non-secret `exportEnv` | `src/core/links.ts` |
-| Reactive cross-repo link watching (`runs.json` + `.buncargo/links.json`) | `src/core/link-watch.ts` |
 | Ad-hoc sibling-project run lookup (`lookupRunningApp` / `lookupRunningService`) | `src/core/sibling-lookup.ts` |
-| Reading the current Git branch from `.git/HEAD` | `src/core/git-branch.ts` |
+| A checkout's git directories and current branch, read without forking git | `src/core/git-branch.ts` |
 | Parsing Git remote URLs and matching `~/.buncargo/configs/` | `src/core/git-remote.ts` |
-| Per-route `hostsd` HTML script overlays (`app.overlay`) | `src/core/hosts/overlay.ts` |
-| Reactive one-shot codegen tasks (`onAppReady` / `watch`) | `src/core/process/reactive-tasks.ts` |
 | Package manager detection (`bun` / `pnpm` / `yarn` / `npm`) and lockfile/install commands | `src/core/package-manager.ts` |
+| One query over a Postgres connection of its own | `queryPostgres` in `src/prisma/postgres-query.ts` |
 | Which Prisma major is installed, and the command that applies its migrations | `src/prisma/version.ts`, `prismaApplyCommand` in `src/prisma/migrations-for.ts` |
 | Which Node a checkout asks for, where it is installed (`node: "project"`, nvm/fnm/Volta/mise/asdf) and which `node` is on `PATH` | `src/core/node-installs.ts` |
 | Reads one command shares between its checks (`doctor`: `runs.json` and liveness, the process table, Node installs) | `shareReads` / `sharedRead` in `src/core/read-scope.ts` |
-| Local deny-by-default outbound HTTP/CONNECT egress proxy (`egressGuard`) | `src/core/egress-guard/index.ts` |
 | Exclusive leases as a run takes and explains them | `src/core/app-leases.ts` |
 | A run's entry and app rows in `runs.json` | `src/core/run-publish.ts` |
 | Reading `runs.json` | `loadRuns` in `src/core/run-registry.ts`; `readLiveRunsSync` there is the synchronous reader, for `getEnvVar` and cross-repo links |
@@ -61,12 +58,10 @@ of these anywhere else has written a second owner: flag it and name the first.
 | The name a service's container has on each runtime | `src/container-runtime/container-name.ts` (`serviceContainerName`; Apple's `containerNameFor`) |
 | What the sweep removes | `decideSweep` in `src/container-runtime/sweep.ts` |
 | Removing volumes (and recording it) | `removeVolumesOf` in `src/container-runtime/prune.ts`; the architecture test rejects any other `.removeVolumes(` caller |
-| Which detached runs the watchdog stops | `decideRunLimit` in `src/core/run-limits.ts` |
-| Which local ports have an established connection (the idle limit's evidence) | `readConnectionActivity` in `src/core/run-limits.ts` |
-| Runs the watchdog stopped, and why | `src/core/removal-log.ts` (`kind: "run-stopped"`) |
+| Which detached runs the watchdog stops, and which local ports have a connection | `decideRunLimit` and `readConnectionActivity` in `src/core/run-limits.ts` |
 | When a checkout was last used (commands, proxied requests) | `src/core/run-activity.ts`, `src/core/hosts/proxy-activity.ts` |
 | Whether a check step or typecheck job already passed on this working tree | `src/core/check-passes.ts` (`treeFingerprint`, `reusablePass`, `recordPasses`) |
-| JSON state on disk | `src/core/registry-file.ts` (temp file and rename), `src/core/file-lock.ts` (`withFileLock` around a read-modify-write) |
+| JSON state on disk, and replacing any file other processes may read | `src/core/registry-file.ts` (`writeFileAtomic`: temp file and rename), `src/core/file-lock.ts` (`withFileLock` around a read-modify-write) |
 | The shape a JSON state file must have | a guard built from `src/core/json-shape.ts` and hanzio's `isString`, `isBoolean`, `isOneOf`, its type inferred with `Guarded` |
 
 A new shared concern gets one owner and a row here.
@@ -102,8 +97,9 @@ leaves it testable only through a real process.
   `NaN` and `undefined` in plain sight (`Number.isNaN`, an explicit check), so a negated comparison
   never carries them.
 - Setup, validation, side effects and cleanup sit in blank-line-separated phases.
-- Comments carry intent, constraints and phase transitions. Each doc comment sits on the
-  declaration it documents.
+- Comments carry intent, constraints and phase transitions, never the incident that taught the
+  constraint. Each doc comment sits on the declaration it documents and stays under about 6 lines;
+  one that explains concurrency or data loss may be longer.
 
 ## Messages say what to do next
 

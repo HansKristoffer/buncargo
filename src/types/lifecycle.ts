@@ -1,14 +1,18 @@
-import type { AppConfig } from "./app";
+import type { AnyApps } from "./app";
 import type { SeedOutcome } from "./preparation";
-import type { ServiceConfig } from "./service";
+import type { AnyServices } from "./service";
+
+/** How long a run's containers outlive it; `false` keeps them as long as the checkout exists. */
+export interface ClaimHoldOptions {
+	idleTimeoutMs?: number | false;
+	/** The hold when `idleTimeoutMs` gives none; `options.autoShutdown` overrides it. */
+	defaultIdleTimeoutMs?: number | false;
+}
 
 /** Options for {@link DevEnvironment.start}. */
 export interface StartOptions<
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
+	TApps extends AnyApps = AnyApps,
+	TServices extends AnyServices = AnyServices,
 > {
 	/** Print output to console. Default: true */
 	verbose?: boolean;
@@ -43,16 +47,10 @@ export interface StartOptions<
 	 */
 	schema?: "migrate" | "push";
 	/**
-	 * The hold the run claims its containers with: how long they outlive it.
-	 * `idleTimeoutMs: false` keeps them as long as the checkout exists.
-	 * Default: kept, unless `options.autoShutdown` or `defaultIdleTimeoutMs`
-	 * gives a hold.
+	 * Default: the containers are kept, or get the hold of a stack an earlier
+	 * run left in its idle hold.
 	 */
-	claim?: {
-		idleTimeoutMs?: number | false;
-		/** The hold when neither `idleTimeoutMs` nor `options.autoShutdown` gives one. */
-		defaultIdleTimeoutMs?: number | false;
-	};
+	claim?: ClaimHoldOptions;
 	/** If set, start and wait for only these app names plus any transitive `requiredApps`. */
 	onlyApps?: Extract<keyof TApps, string>[];
 	/**

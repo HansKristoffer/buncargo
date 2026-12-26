@@ -1,12 +1,6 @@
 /**
- * What buncargo's structured errors share, with zero imports, so CLI error
- * formatting and failure codes recognise them without pulling subsystem
- * modules into the cold-start graph.
- *
- * A deliberate cancellation (`CancelledError`, `RunInterrupted`, `AppStopped`,
- * `PromptInterruptedError`, `CommandSignalError`, `AbortError`) is told apart
- * from a timeout (`DeadlineExceededError`, `CommandTimeoutError`,
- * `TimeoutError`), which is a failure.
+ * What buncargo's structured errors share. Zero imports, to keep subsystems
+ * out of the cold-start graph. A timeout is a failure, never a cancellation.
  */
 
 /** Machine-readable failure classification values for JSON consumers. */
@@ -18,7 +12,6 @@ export const RUN_FAILURE_CODES = [
 	"PROFILE_CONFLICT",
 ] as const;
 
-/** Machine-readable failure classification value for JSON consumers. */
 export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
 
 /** Structural contract for structured buncargo errors across subsystems. */
@@ -69,11 +62,7 @@ function isRuntimeDefect(error: unknown): boolean {
 	);
 }
 
-/**
- * Whether `error` represents deliberate cancellation (an interrupt, stop, or
- * abort), explicitly excluding timeouts (`TimeoutError`, `DeadlineExceededError`,
- * `CommandTimeoutError`), runtime defects, and non-cancellation domain errors.
- */
+/** Whether `error` is a deliberate cancellation, never a timeout or a bug. */
 export function isCancellation(error: unknown, signal?: AbortSignal): boolean {
 	if (isTimeoutError(error)) return false;
 	if (isTaggedError(error)) return error.cancelled === true;

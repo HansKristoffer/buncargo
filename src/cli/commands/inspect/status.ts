@@ -38,7 +38,7 @@ import {
 	readRunsAndLiveness,
 } from "../../../core/run-registry";
 import { cliName } from "../../../core/runtime-flags";
-import { plural } from "../../../core/style";
+import { formatDuration, plural } from "../../../core/style";
 import { internalsOf } from "../../../environment";
 import type {
 	AnyDevEnvironment,
@@ -52,18 +52,16 @@ import {
 	planLateStart,
 	runsThatCanStart,
 } from "../../dev-late-start";
-import { formatSeconds } from "../../duration";
-import type { StartableAppJson, StatusJson } from "../../json-documents";
+import type {
+	LogLineJson,
+	StartableAppJson,
+	StatusJson,
+} from "../../json-documents";
 import * as log from "../../log";
 import { strayLoopbackUrls } from "../../stray-loopback";
 import { loadLiveEnv } from "../load-env";
 import { warmVerdict } from "../wait";
 
-/**
- * `buncargo status` shows this checkout's containers, ports, hosts, tunnels and
- * runs. `--json` is the same snapshot as one object, so a script or an agent
- * reads it instead of hunting ports out of logs and `docker ps`.
- */
 export const statusCommand = defineCommand({
 	spec: {
 		name: "status",
@@ -105,7 +103,7 @@ const WARM_STATUS = {
 function readRecentErrors(
 	root: string,
 	runs: readonly RunEntry[],
-): { app: string; time: string; text: string }[] {
+): LogLineJson[] {
 	const dirs = listRunLogDirs(root);
 	const [newest] = runs.toSorted((a, b) =>
 		b.startedAt.localeCompare(a.startedAt),
@@ -122,7 +120,7 @@ function readRecentErrors(
 	} catch {
 		return [];
 	}
-	const errors: { app: string; time: string; text: string }[] = [];
+	const errors: LogLineJson[] = [];
 	for (const file of files) {
 		try {
 			const { lines } = readLogLines(join(dir, file), undefined, {
@@ -266,10 +264,7 @@ async function readStatus(options: {
 		if (!usesContainers)
 			return options.json && !options.fast && isRuntimeUp(runtime);
 		if (options.fast) return runs.some((run) => run.services.length > 0);
-		// A runtime that listed its containers is running; an unreachable daemon
-		// error already proves it is down without spawning a second probe.
-		if ("inventory" in listing) return true;
-		return !isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime);
+		return "inventory" in listing || isRuntimeUp(runtime);
 	};
 
 	const canStart = new Set(runsThatCanStart(runs));
@@ -289,9 +284,7 @@ async function readStatus(options: {
 	const recentErrors = options.fast ? [] : readRecentErrors(env.root, runs);
 
 	return {
-		// First: what an agent reads `status` for, and `| head` keeps the top.
-		// The live runs of this checkout, with each app's status, pid and URL,
-		// and `degraded` while a service container is down under it.
+		// First, so `| head` keeps them.
 		runs: runs.map((run) => ({
 			...run,
 			apps: run.apps.map((app) => ({
@@ -369,12 +362,6 @@ async function readStatus(options: {
 			message: describeStrayLoopbackUrl(stray),
 		})),
 	};
-}
-
-function isUnreachableRuntimeError(error: string): boolean {
-	return /cannot connect|connection refused|is the docker daemon running|no such file|enoent|not running|stopped|failed to connect|unable to connect/i.test(
-		error,
-	);
 }
 
 /**
@@ -462,10 +449,10 @@ export function seedStatusLine(seed: RunSeedEntry, now: number): string {
 	const rerun = seed.rerunAfter
 		? `, rerun after ${seed.rerunAfter.join(", ")} restarted`
 		: "";
-	const took = formatSeconds(seed.durationMs ?? 0);
+	const took = formatDuration(seed.durationMs ?? 0);
 	const state = typedSwitch(seed.status, {
 		running: () =>
-			`running for ${formatSeconds(now - Date.parse(seed.startedAt))}`,
+			`running for ${formatDuration(now - Date.parse(seed.startedAt))}`,
 		succeeded: () => `succeeded in ${took}`,
 		failed: () => `failed after ${took}; its output: ${cliName()} logs seed`,
 		"not-needed": () => "not needed (seed.check found data)",
@@ -474,10 +461,8 @@ export function seedStatusLine(seed: RunSeedEntry, now: number): string {
 }
 
 /**
- * One line per app of this checkout's live runs, `name  status  url`, aligned:
- * the first thing `status` prints, so `| head` shows it. Then each app a run
- * left out, `off`, with the command that starts it, and each run's seed: its
- * apps can read ready while it still fills their data.
+ * One line per app of the live runs, then each app a run left out, `off`, and
+ * each run's seed: its apps can read ready while it still fills their data.
  */
 export function appStatusLines(
 	runs: readonly (Pick<RunEntry, "apps" | "seed"> & {
@@ -544,7 +529,7 @@ export function appStatusLines(
 			const atMs = Date.parse(last.at);
 			const when = Number.isNaN(atMs)
 				? ""
-				: ` (${formatSeconds(now - atMs)} ago)`;
+				: ` (${formatDuration(now - atMs)} ago)`;
 			const failed = last.failed ? "failed: " : "";
 			return [row, `    last step: ${failed}${last.text}${when}`];
 		}),
@@ -552,12 +537,7 @@ export function appStatusLines(
 	];
 }
 
-/**
- * The live runs' labelled values, `label: value`, each label once: what
- * integrations `describe` (the Functions inspector) and labelled captures.
- * One an app line already shows as its URL (the Emulator UI) is left out.
- * `--json` has them all as each run's `details`.
- */
+/** The live runs' `details`, each label once, without what an app line already shows as its URL. */
 export function runDetailLines(
 	runs: readonly Pick<RunEntry, "details" | "apps">[],
 ): string[] {

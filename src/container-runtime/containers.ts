@@ -16,14 +16,8 @@ import type {
 } from "./types";
 
 /**
- * One reading of every container a runtime holds, and the answers derived
- * from it.
- *
- * A startup asks four questions of the runtime: is it up, which of this
- * project's services run and from which config, and which container holds
- * each port. Each backend lists once into `RuntimeContainer` records and
- * everything else is a projection of those records here, so a warm start
- * forks one listing inside the project lock instead of one per question.
+ * The answers derived from one listing of a runtime's containers, so a warm
+ * start makes one listing inside the project lock, not one per question.
  */
 
 /** This project's service containers, as the startup and the watch read them. */
@@ -259,7 +253,7 @@ export async function diagnoseService(
 	runtime: Pick<ContainerRuntimeAdapter, "containers" | "logs">,
 	request: ServiceDiagnosisRequest,
 ): Promise<ServiceDiagnosis | undefined> {
-	const deadline = performance.now() + (request.timeoutMs ?? 2000);
+	const deadline = performance.now() + request.timeoutMs;
 
 	try {
 		const container = await readServiceContainer(runtime, request, deadline);

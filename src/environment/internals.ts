@@ -1,6 +1,11 @@
 import type { CapturedValue } from "../core/process/output-capture";
-import type { AnyDevEnvironment, ResolvedDevConfig } from "../types";
-import type { AnyApps, AnyServices, DevEnvContext } from "./context";
+import type {
+	AnyApps,
+	AnyDevEnvironment,
+	AnyServices,
+	ResolvedDevConfig,
+} from "../types";
+import type { DevEnvContext } from "./context";
 import type { DevEnvVarsApi } from "./env-vars";
 import type { DevLifecycleApi } from "./lifecycle";
 import type { AppPipeline } from "./pipeline";

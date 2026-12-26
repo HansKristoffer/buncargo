@@ -6,8 +6,7 @@ import { useTempDirs } from "./test-env.testing";
 
 const tempDir = useTempDirs();
 
-// doctor and status compared a run's root raw, so a checkout reached through
-// a symlink (macOS `/var` is `/private/var`) had no live run.
+// macOS `/var` is `/private/var`.
 it("matches one checkout through a symlink, and no other", () => {
 	const dir = tempDir("buncargo-canonical-");
 	const checkout = join(dir, "checkout");

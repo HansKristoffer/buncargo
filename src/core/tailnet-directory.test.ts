@@ -1,7 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { REGISTRY_VERSION, type RunEntry } from "./run-registry";
+import { publishRun, REGISTRY_VERSION } from "./run-registry";
+import { runEntry } from "./run-registry.testing";
 import { serveTailnetDirectory } from "./tailnet-directory";
 import { tailscaleAddress } from "./tailscale";
+import { useTempHome } from "./test-env.testing";
+
+useTempHome();
 
 function iface(address: string, family: "IPv4" | "IPv6" = "IPv4") {
 	return {
@@ -36,7 +40,8 @@ describe("tailscaleAddress", () => {
 
 describe("serveTailnetDirectory", () => {
 	it("serves live runs as a runs.json document on the tailnet address", async () => {
-		const run = { sessionId: "s1", projectName: "web" } as RunEntry;
+		const run = runEntry({ pid: process.pid });
+		await publishRun(run);
 		let url = "";
 		let stopServing = () => {};
 		const listening = new Promise<void>((resolve) => {
@@ -44,7 +49,6 @@ describe("serveTailnetDirectory", () => {
 				port: 0,
 				intervalMs: 60_000,
 				address: () => "127.0.0.1",
-				readRuns: async () => [run],
 				log: (message) => {
 					url = message.replace("Tailnet directory on ", "");
 					resolve();

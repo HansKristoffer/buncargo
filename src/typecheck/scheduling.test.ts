@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
 	defaultTypecheckConcurrency,
-	LOCAL_TYPECHECK_CONCURRENCY_CAP,
 	orderForFirstFailure,
 	requestedTypecheckConcurrency,
 	runBounded,
@@ -62,9 +61,7 @@ describe("defaultTypecheckConcurrency", () => {
 	const gb = 1024 ** 3;
 
 	it("caps local at 4 and sizes CI by memory", () => {
-		expect(defaultTypecheckConcurrency({}, 64, 314 * gb)).toBe(
-			LOCAL_TYPECHECK_CONCURRENCY_CAP,
-		);
+		expect(defaultTypecheckConcurrency({}, 64, 314 * gb)).toBe(4);
 		// A 7 GB hosted runner, a 16 GB one, and a large self-hosted server.
 		expect(defaultTypecheckConcurrency({ CI: "1" }, 2, 7.7 * gb)).toBe(2);
 		expect(defaultTypecheckConcurrency({ CI: "1" }, 4, 15.6 * gb)).toBe(4);

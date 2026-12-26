@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../cli/command-spec";
 import { stopCommand, stopTarget } from "../cli/commands/stop";
@@ -7,7 +7,6 @@ import { stopCommand, stopTarget } from "../cli/commands/stop";
 const handleStop = (args: string[]) => runCommand(stopCommand, args);
 
 import { resolveApps, resolveServices } from "../config/resolve";
-import { readGitBranch } from "./git-branch";
 import * as identities from "./process-identity";
 import { readProcessIdentity } from "./process-identity";
 import {
@@ -30,6 +29,12 @@ let root: string;
 beforeEach(() => {
 	root = tempDir("buncargo-publish-");
 });
+const LOOPBACK = {
+	db: "postgresql://localhost:5432/db",
+	other: "http://localhost:6379",
+	web: "http://localhost:3000",
+};
+
 function source(sessionId = "session-a"): RunSource {
 	return {
 		sessionId,
@@ -41,8 +46,8 @@ function source(sessionId = "session-a"): RunSource {
 		workspaceId: "",
 		details: () => ({}),
 		ports: { db: 5432, other: 6379, web: 3000 },
-		urls: {},
-		loopbackUrls: {},
+		urls: LOOPBACK,
+		loopbackUrls: LOOPBACK,
 		publicUrls: {},
 		hosts: null,
 		services: resolveServices({
@@ -59,10 +64,30 @@ function source(sessionId = "session-a"): RunSource {
 	};
 }
 
+/** Publish a run of `apps` and `serviceNames`, and read back its stored entry. */
+async function publish(
+	env: RunSource,
+	input: Partial<Parameters<typeof publishCurrentRun>[1]> = {},
+) {
+	await publishCurrentRun(env, {
+		apps: {},
+		serviceNames: [],
+		exportedEnv: () => ({}),
+		...input,
+	});
+	const run = (await loadRuns()).find(
+		(entry) => entry.sessionId === env.sessionId,
+	);
+	if (!run) throw new Error("run not published");
+	return run;
+}
+
+const WEB = resolveApps({ web: { port: 3000, devCommand: "bun dev" } });
+
 describe("published run ownership", () => {
 	it("records each integration's app fields under its name, beside the row's own", async () => {
 		// Merged flat, a `describeApp` that returned `url` overwrote the row's.
-		const run = await publishCurrentRun(
+		const run = await publish(
 			{
 				...source(),
 				integrations: [
@@ -80,29 +105,28 @@ describe("published run ownership", () => {
 					web: { port: 3000, devCommand: "bun dev" },
 					api: { port: 3001, devCommand: "bun api" },
 				}),
-				serviceNames: [],
 			},
 		);
-		const web = run?.apps.find((app) => app.name === "web");
+		const web = run.apps.find((app) => app.name === "web");
 		expect(web?.integrations).toEqual({
 			phone: { scheme: "web", url: "phone://web" },
 		});
 		expect(web?.url).toBe("http://localhost:3000");
-		expect(run?.apps.find((app) => app.name === "api")).not.toHaveProperty(
+		expect(run.apps.find((app) => app.name === "api")).not.toHaveProperty(
 			"integrations",
 		);
 	});
 
 	it("publishes selected services with exact alias, runtime binary and process identity", async () => {
 		const env = source("session-a");
-		const run = await publishCurrentRun(env, {
-			apps: resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
+		const run = await publish(env, {
+			apps: WEB,
 			serviceNames: ["db"],
 		});
-		expect(run?.sessionId).toBe("session-a");
-		expect(run?.processIdentity).toBe(readProcessIdentity(process.pid));
-		expect(run?.services).toHaveLength(1);
-		expect(run?.services[0]?.container).toMatchObject({
+		expect(run.sessionId).toBe("session-a");
+		expect(run.processIdentity).toBe(readProcessIdentity(process.pid));
+		expect(run.services).toHaveLength(1);
+		expect(run.services[0]?.container).toMatchObject({
 			runtime: "docker",
 			service: "database",
 			// What `docker exec` takes: Compose adds the replica number.
@@ -113,12 +137,11 @@ describe("published run ownership", () => {
 
 	it("batches spawn identities and ordered terminal updates without losing captures", async () => {
 		const env = source("batch");
-		await publishCurrentRun(env, {
+		await publish(env, {
 			apps: resolveApps({
 				web: { port: 3000, devCommand: "bun dev" },
 				worker: { kind: "worker", devCommand: "bun worker" },
 			}),
-			serviceNames: [],
 		});
 		const writes = [
 			recordAppSpawn(env, "web", process.pid, false),
@@ -154,8 +177,7 @@ describe("published run ownership", () => {
 		const served = "https://box.tail1234.ts.net:23000";
 		const env: RunSource = {
 			...source("tailscale"),
-			urls: { web: served, db: "postgresql://localhost:5432/db" },
-			loopbackUrls: { web: "http://localhost:3000" },
+			urls: { ...LOOPBACK, web: served },
 			hosts: {
 				active: true,
 				tld: "localhost",
@@ -172,33 +194,30 @@ describe("published run ownership", () => {
 				],
 			},
 		};
-		const run = await publishCurrentRun(env, {
-			apps: resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
+		const run = await publish(env, {
+			apps: WEB,
 			serviceNames: ["db"],
 		});
-		expect(run?.apps[0]).toMatchObject({
+		expect(run.apps[0]).toMatchObject({
 			url: served,
 			loopbackUrl: "http://localhost:3000",
 			openUrl: served,
 			hostname: "box.tail1234.ts.net",
 		});
 		// Services are not served: BuncargoBar opens them on loopback.
-		expect(run?.services[0]?.hostname).toBeUndefined();
+		expect(run.services[0]?.hostname).toBeUndefined();
 	});
 
 	it("records an app's tunnel as what open opens once the tunnel exists", async () => {
 		const env = source("tunnel-urls");
-		await publishCurrentRun(env, {
-			apps: resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
-			serviceNames: [],
-		});
+		await publish(env, { apps: WEB });
 		const web = async () =>
 			(await loadRuns())[0]?.apps.find((app) => app.name === "web");
 		expect((await web())?.openUrl).not.toContain("trycloudflare");
 
 		(env.publicUrls as Record<string, string>).web =
 			"https://web.trycloudflare.com";
-		await recordAppUrls(env, ["web"]);
+		await recordAppUrls(env, ["web"], () => ({}));
 		await flushRunPatches(env);
 		expect(await web()).toMatchObject({
 			publicUrl: "https://web.trycloudflare.com",
@@ -206,68 +225,38 @@ describe("published run ownership", () => {
 		});
 	});
 
-	it("marks a run dev --detach started, so stop does not ask first", async () => {
-		process.env.BUNCARGO_DETACHED = "1";
-		const run = await publishCurrentRun(source("session-detached"), {
-			apps: resolveApps({}),
-			serviceNames: [],
-		});
-		expect(run?.detached).toBe(true);
-		expect((await loadRuns())[0]?.detached).toBe(true);
+	it("marks a run dev --detach started, with the idle limit unless --keep", async () => {
+		const attached = await publish(source("session-terminal"));
+		expect(attached.detached).toBeUndefined();
+		expect(attached.idleLimitMs).toBeUndefined();
 
-		delete process.env.BUNCARGO_DETACHED;
-		const attached = await publishCurrentRun(source("session-terminal"), {
-			apps: resolveApps({}),
-			serviceNames: [],
-		});
-		expect(attached?.detached).toBeUndefined();
-		expect(attached?.idleLimitMs).toBeUndefined();
-	});
-
-	it("gives a detached run the idle limit, and none with --keep", async () => {
 		process.env.BUNCARGO_DETACHED = detachedRunEnv("idle-limit");
-		const limited = await publishCurrentRun(source("session-limited"), {
-			apps: resolveApps({}),
-			serviceNames: [],
-		});
-		expect(limited?.idleLimitMs).toBe(DETACHED_IDLE_LIMIT_MS);
+		const limited = await publish(source("session-limited"));
+		expect(limited.detached).toBe(true);
+		expect(limited.idleLimitMs).toBe(DETACHED_IDLE_LIMIT_MS);
 
 		process.env.BUNCARGO_DETACHED = detachedRunEnv("keep");
-		const kept = await publishCurrentRun(source("session-kept"), {
-			apps: resolveApps({}),
-			serviceNames: [],
-		});
-		expect(kept?.detached).toBe(true);
-		expect(kept?.idleLimitMs).toBeUndefined();
+		const kept = await publish(source("session-kept"));
+		expect(kept.detached).toBe(true);
+		expect(kept.idleLimitMs).toBeUndefined();
 	});
 
 	it("publishes the config's tasks for the menu bar's run button", async () => {
-		const run = await publishCurrentRun(source("session-tasks"), {
-			apps: resolveApps({}),
+		const run = await publish(source("session-tasks"), {
 			serviceNames: ["db"],
 			tasks: {
 				"shop:seed": { description: "Seed the store" },
 				reindex: {},
 			},
 		});
-		expect(run?.tasks).toEqual([
+		expect(run.tasks).toEqual([
 			{ name: "shop:seed", description: "Seed the store" },
 			{ name: "reindex" },
 		]);
-		expect((await loadRuns())[0]?.tasks).toEqual(run?.tasks);
 	});
 
-	it("reads a main checkout git branch", () => {
-		mkdirSync(join(root, ".git"));
-		writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main\n");
-		expect(readGitBranch(root)).toBe("main");
-	});
 	it("refuses a mismatched recorded app pid identity before signalling", async () => {
-		const run = await publishCurrentRun(source("session-b"), {
-			apps: resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
-			serviceNames: [],
-		});
-		if (!run) throw new Error("run not published");
+		const run = await publish(source("session-b"), { apps: WEB });
 		const { patchRun } = await import("./run-registry");
 		await patchRun(run.sessionId, {
 			apps: [
@@ -285,14 +274,8 @@ describe("published run ownership", () => {
 		expect(await readLiveRuns()).toHaveLength(1);
 	});
 	it("stops an app the spawner recorded, with its identity", async () => {
-		// `stop` refuses to signal an app whose entry has no identity, so the
-		// spawner has to record one with the pid.
 		const env = source("session-d");
-		const run = await publishCurrentRun(env, {
-			apps: resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
-			serviceNames: [],
-		});
-		if (!run) throw new Error("run not published");
+		const run = await publish(env, { apps: WEB });
 		const app = Bun.spawn(
 			[process.execPath, "--eval", "setInterval(() => {}, 1000)"],
 			{
@@ -314,21 +297,17 @@ describe("published run ownership", () => {
 	});
 	it("refuses, rather than reporting it stopped, an app whose identity cannot be read", async () => {
 		const env = source("session-e");
-		const run = await publishCurrentRun(env, {
-			apps: resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
-			serviceNames: [],
-		});
-		if (!run) throw new Error("run not published");
+		const run = await publish(env, { apps: WEB });
 		const app = Bun.spawn(
 			[process.execPath, "--eval", "setInterval(() => {}, 1000)"],
 			{ stdout: "ignore", stderr: "ignore" },
 		);
-		const read = spyOn(identities, "readProcessIdentityAsync");
+		const read = spyOn(identities, "readProcessIdentitiesAsync");
 		const errors = spyOn(console, "error").mockImplementation(() => {});
 		try {
 			await recordAppSpawn(env, "web", app.pid, false);
 			// `ps` failed or timed out.
-			read.mockResolvedValue(undefined);
+			read.mockResolvedValue(new Map());
 			expect(
 				await handleStop(["web", "--root", root, "--run", run.sessionId]),
 			).toBe(3);
@@ -352,11 +331,9 @@ describe("published run ownership", () => {
 			`#!${process.execPath}\nimport { appendFileSync } from "node:fs"; const args = process.argv.slice(2); appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n"); if (args[0] === "ps") console.log("owned\\tfixture-database-1\\trunning\\tUp\\t\\tfixture\\tFalse\\tfixture\\t${root}\\t\\tdatabase\\nforeign\\tfixture-other-1\\trunning\\tUp\\t\\tfixture\\tFalse\\tfixture\\t${root}\\t\\tother");`,
 		);
 		chmodSync(binary, 0o755);
-		const run = await publishCurrentRun(env, {
-			apps: resolveApps({}),
+		const run = await publish(env, {
 			serviceNames: ["db"],
 		});
-		if (!run) throw new Error("run not published");
 		expect(await stopTarget(run, "db", false)).toBe(0);
 		const args = readFileSync(calls, "utf8")
 			.trim()

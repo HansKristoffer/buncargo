@@ -135,19 +135,21 @@ export function appliedButMissing(
 }
 
 /**
- * The migration folders under `dir` at `ref`, or undefined when git cannot
- * read the ref. `dir` must exist in the working tree: git resolves the path
- * from it.
+ * The folders under `dir` holding a `file` at `ref`, or undefined when git
+ * cannot read the ref. `dir` must exist in the working tree: git resolves the
+ * path from it.
  */
 export function migrationFoldersAtRef(
 	dir: string,
 	ref: string,
+	file: "migration.sql" | "migration.json" = "migration.sql",
 ): string[] | undefined {
 	const listed = git(dir, ["ls-tree", "-r", "--name-only", ref, "--", "."]);
 	if (!listed.ok) return undefined;
 	return listed.stdout
 		.split("\n")
-		.map((path) => /^([^/]+)\/migration\.sql$/.exec(path)?.[1])
-		.filter((folder) => folder !== undefined)
+		.map((path) => path.split("/"))
+		.filter((parts) => parts.length === 2 && parts[1] === file)
+		.map(([folder]) => folder)
 		.sort();
 }

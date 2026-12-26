@@ -1,15 +1,12 @@
 import { shellQuote } from "../core/shell-quote";
 import { STATE_DIRNAME } from "../core/state-paths";
+import { setTopLevelKey } from "./app-config";
 
 /**
- * One owner per process.
- *
  * Shopify CLI starts every `shopify.web.toml` it finds, and an empty
- * `web_directories` means "find them all", which runs a second API and a
- * second Vite beside buncargo's. Instead the app toml points at one generated
- * web whose fixed `port` is buncargo's frontend, and whose `dev` command only
- * waits for that frontend and holds: the CLI keeps its tunnel and proxy, and
- * buncargo keeps every process.
+ * `web_directories` means "find them all": a second API and Vite beside
+ * buncargo's. So the app toml points at one generated web whose `port` is
+ * buncargo's frontend and whose `dev` command only waits for it and holds.
  */
 
 /** Root-relative with `/`: it is written into the app toml as is. */
@@ -43,18 +40,7 @@ export function renderShopifyWebToml(input: {
 	].join("\n");
 }
 
-const WEB_DIRECTORIES = /^web_directories\s*=\s*\[[^\]]*\][^\n]*$/m;
-
-/**
- * Point an app toml's `web_directories` at the generated web, keeping every
- * other line (and its comments) as written. A top-level key has to come
- * before the first table, so a missing one is inserted there.
- */
+/** Point an app toml's `web_directories` at the generated web, keeping every other line as written. */
 export function patchWebDirectories(toml: string): string {
-	const line = `web_directories = [${JSON.stringify(SHOPIFY_WEB_DIR)}]`;
-	if (WEB_DIRECTORIES.test(toml)) return toml.replace(WEB_DIRECTORIES, line);
-
-	const firstTable = toml.search(/^\[/m);
-	if (firstTable < 0) return `${toml.replace(/\n*$/, "\n")}${line}\n`;
-	return `${toml.slice(0, firstTable)}${line}\n\n${toml.slice(firstTable)}`;
+	return setTopLevelKey(toml, "web_directories", [SHOPIFY_WEB_DIR]);
 }

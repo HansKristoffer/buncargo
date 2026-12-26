@@ -22,22 +22,10 @@ import { terminateOwnedProcess } from "./terminate";
  * otherwise), and its prebuild. `dev-servers.ts` orchestrates many of these.
  */
 
-function resolveShell(): string {
-	for (const candidate of [
-		process.env.SHELL,
-		"/bin/zsh",
-		"/bin/bash",
-		"/bin/sh",
-	]) {
-		if (candidate && existsSync(candidate)) {
-			return candidate;
-		}
-	}
-
-	return "/bin/sh";
-}
-
-const SHELL = resolveShell();
+const SHELL =
+	[process.env.SHELL, "/bin/zsh", "/bin/bash"].find(
+		(shell) => shell && existsSync(shell),
+	) ?? "/bin/sh";
 
 /** Execute configured shell syntax consistently across every app and reactive task spawn path. */
 export function spawnAppCommand(
@@ -123,11 +111,9 @@ export function spawnManagedApp(
 	const base = appSpawnOptions(config, root, envVars, options.unsetEnv);
 	const { output } = options;
 
-	// The TUI: every app gets a terminal of its own, sized to its pane, and
-	// keeps its screen (and scrollback) across restarts. The same for an
-	// interactive app with no terminal to attach to (an agent's shell, a
-	// detached run): Expo refuses to start its dev server without one. Its
-	// keys then come from `buncargo send`.
+	// The TUI's apps, and an interactive app with no terminal to attach to:
+	// Expo refuses to start its dev server without one. Its keys then come
+	// from `buncargo send`.
 	if (
 		output.terminals === "pty" ||
 		(options.attached && !process.stdin.isTTY)
@@ -164,10 +150,8 @@ export function spawnManagedApp(
 }
 
 /**
- * Stream mode's attached app, on a real terminal: a pseudo-terminal of its
- * own whose output passes through to ours unchanged, with our keys and size
- * passed to it, so TUIs like Shopify CLI see a TTY. Its lines feed the log and
- * captures, marked as already on the terminal. It leads its own session, so
+ * Stream mode's attached app: a pseudo-terminal of its own, passed through to
+ * ours, so TUIs like Shopify CLI see a TTY. It leads its own session, so
  * stopping its process group reaches all it spawned.
  */
 function attachToTerminal(
@@ -200,9 +184,9 @@ function attachToTerminal(
 		const { cols, rows } = terminalSize();
 		child.resize(cols, rows);
 	};
-	const restoreTerminal = () => stdin.setRawMode?.(false);
+	const restoreTerminal = () => stdin.setRawMode(false);
 
-	stdin.setRawMode?.(true);
+	stdin.setRawMode(true);
 	stdin.on("data", forwardKeys);
 	stdin.resume();
 	stdout.on("resize", forwardSize);
@@ -260,7 +244,7 @@ export async function runPrebuild(
 
 	if (code !== 0) {
 		throw new Error(
-			`Prebuild for "${name}" (${command}) exited with code ${code ?? "null"}`,
+			`Prebuild for "${name}" (${command}) exited with code ${code}`,
 		);
 	}
 }

@@ -1,8 +1,8 @@
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	DevEnvironment,
 	PublicTunnelHandle,
-	ServiceConfig,
 } from "../types";
 import { abortableSleep } from "./deadline";
 import { appDialAuthority, toPortMap } from "./ports";
@@ -20,8 +20,8 @@ export type PublicTunnel = PublicTunnelHandle;
 
 /** The targets `--expose` names, or every one marked `expose: true` without names. */
 export function resolveExposeTargets<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 >(
 	env: Pick<DevEnvironment<TServices, TApps>, "services" | "apps" | "ports">,
 	exposeValue?: string,
@@ -95,7 +95,7 @@ export async function startPublicTunnels(
 	try {
 		for (const [index, target] of targets.entries()) {
 			signal?.throwIfAborted();
-			if (index > 0 && staggerMs > 0) await abortableSleep(staggerMs, signal);
+			if (index > 0) await abortableSleep(staggerMs, signal);
 
 			const localUrl = `http://${target.authority ?? "localhost"}:${target.port}`;
 			// Resolves once cloudflared has printed the public URL.

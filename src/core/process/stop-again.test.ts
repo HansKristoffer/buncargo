@@ -6,6 +6,7 @@ import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
 import { canBindPort } from "./port-probe";
 import { type StopAgainTarget, watchForStopAgain } from "./stop-again";
+import { workerApp } from "./supervised-app.testing";
 import { terminateOwnedProcess, terminateProcessGroup } from "./terminate";
 
 const PATTERN = /emulators: Shutting down emulators\./;
@@ -161,15 +162,12 @@ async function spawnEmulators() {
 }
 
 const emulatorsApp = (port: number): SupervisedApp => ({
-	optional: false,
+	...workerApp,
 	worker: false,
-	checked: false,
-	attached: false,
 	port: freePorts(1)[0],
 	extraPorts: [port],
 	graceMs: 60_000,
 	stopDescendants: true,
-	startAfter: undefined,
 });
 
 describe("stopAgain on a CLI that waits a minute on its first SIGTERM", () => {

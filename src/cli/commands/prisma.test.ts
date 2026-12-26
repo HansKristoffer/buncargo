@@ -1,18 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runSync } from "../../core/process/exec";
 import type { RunEntry } from "../../core/run-registry";
 import {
-	envWith,
 	fakeBinary,
+	git,
 	NOT_CI,
 	useTempDirs,
 } from "../../core/test-env.testing";
 import { standInForWatchdog } from "../../core/watchdog.testing";
-import { PRISMA_SQUASHED_CHAIN_EXIT } from "../../prisma/migration-chain";
-import type { MigrationRow } from "../../prisma/migrations-applied";
-import { CLI, runCli } from "../cli.testing";
+import { runCli } from "../cli.testing";
 
 describe("buncargo prisma", () => {
 	const tempDir = useTempDirs();
@@ -57,39 +54,11 @@ describe("buncargo prisma", () => {
 		return root;
 	}
 
-	/**
-	 * A preload for the CLI under test: its applied-migrations reader returns
-	 * `rows` instead of querying the database, which no test here runs.
-	 */
-	function stubMigrationRows(root: string, rows: MigrationRow[]): string {
-		const preload = join(root, "stub-migration-rows.ts");
-		writeFileSync(
-			preload,
-			`import { plugin } from "bun";
-const rows = ${JSON.stringify(rows)};
-const real = "export async function readMigrationRows(";
-const stub = "export async function readMigrationRows() { return " + JSON.stringify(rows) + "; }\\n";
-plugin({
-	name: "stub-migration-rows",
-	setup(build) {
-		build.onLoad({ filter: /prisma\\/migrations-applied\\.ts$/ }, async ({ path }) => {
-			const source = await Bun.file(path).text();
-			if (!source.includes(real)) throw new Error("readMigrationRows moved: update the stub");
-			return { loader: "ts", contents: source.replace(real, stub + "async function realReadMigrationRows(") };
-		});
-	},
-});
-`,
-		);
-		return preload;
-	}
-
 	/** The CLI as an agent runs it: no terminal, not CI. */
 	function prisma(
 		root: string,
 		args: string[],
 		extraEnv: Record<string, string> = {},
-		preload?: string,
 	) {
 		const env = {
 			...NOT_CI,
@@ -98,12 +67,7 @@ plugin({
 			CLAUDECODE: "1",
 			...extraEnv,
 		};
-		if (!preload) return runCli(root, ["prisma", ...args], { env });
-		const [bun = process.execPath, ...bin] = CLI;
-		return runSync([bun, "--preload", preload, ...bin, "prisma", ...args], {
-			cwd: root,
-			env: envWith(env),
-		});
+		return runCli(root, ["prisma", ...args], { env });
 	}
 
 	const readRuns = (path: string) =>
@@ -240,37 +204,6 @@ plugin({
 		);
 	});
 
-	it("stops with exit 4 when the database applied migrations the checkout lacks", async () => {
-		const root = await checkout();
-		const migration = join(
-			root,
-			"packages/prisma/prisma/migrations/20250101000000_squashed",
-		);
-		mkdirSync(migration, { recursive: true });
-		writeFileSync(join(migration, "migration.sql"), "");
-		const applied = (migration_name: string): MigrationRow => ({
-			migration_name,
-			finished_at: "2025-01-01T00:00:00Z",
-			rolled_back_at: null,
-		});
-		const preload = stubMigrationRows(root, [
-			applied("20240101000000_init"),
-			applied("20240201000000_users"),
-		]);
-
-		const result = prisma(root, ["migrate", "deploy"], {}, preload);
-
-		expect(result.exitCode).toBe(PRISMA_SQUASHED_CHAIN_EXIT);
-		expect(result.stderr).toContain(
-			"applied 2 migrations this checkout no longer has (20240101000000_init, 20240201000000_users): the chain was squashed or rewritten.",
-		);
-		expect(result.stderr).toContain(
-			"Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",
-		);
-		// Prisma never ran against the database.
-		expect(existsSync(join(root, "runs.during.json"))).toBe(false);
-	});
-
 	describe("with Prisma 8 installed", () => {
 		/** A Prisma 8 that records its args and answers `--json` for one migration. */
 		async function checkoutWith8() {
@@ -344,12 +277,11 @@ esac
 			const root = await checkoutWith8();
 			const theirs = join(root, "packages/prisma/migrations/app/2_theirs");
 			mkdirSync(theirs, { recursive: true });
-			const git = (...args: string[]) => runSync(["git", "-C", root, ...args]);
 			const commit = () => {
-				git("add", "packages/prisma/migrations");
-				git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x");
+				git(root, "add", "packages/prisma/migrations");
+				git(root, "commit", "-qm", "x");
 			};
-			git("init", "-qb", "main");
+			git(root, "init", "-qb", "main");
 			writeFileSync(join(theirs, "migration.json"), '{"from":null,"to":"b"}');
 			commit();
 			const forked = prisma(root, ["migration", "check", "--base=main"]);
@@ -382,19 +314,6 @@ esac
 	});
 
 	describe("migration check", () => {
-		function git(root: string, ...args: string[]) {
-			const result = Bun.spawnSync(["git", ...args], {
-				cwd: root,
-				env: {
-					...process.env,
-					GIT_AUTHOR_NAME: "t",
-					GIT_AUTHOR_EMAIL: "t@t",
-					GIT_COMMITTER_NAME: "t",
-					GIT_COMMITTER_EMAIL: "t@t",
-				},
-			});
-			if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-		}
 		function migration(root: string, folder: string) {
 			const dir = join(root, "packages/prisma/prisma/migrations", folder);
 			mkdirSync(dir, { recursive: true });

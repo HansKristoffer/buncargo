@@ -7,8 +7,7 @@ import {
 	rmSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { escapeRegExp, typedSwitch } from "hanzio";
-import { runSync } from "../process/exec";
+import { escapeRegExp, getErrorMessage, typedSwitch } from "hanzio";
 import { mkcertPathOverride, mkcertVersion } from "../runtime-flags";
 import { chownToInvokingUser, resolveUserHome } from "../state-paths";
 import {
@@ -99,57 +98,27 @@ export async function ensureMkcert(): Promise<string> {
 	});
 }
 
-const CA_FILENAME = "rootCA.pem";
+/** Where mkcert keeps its CA: `getCAROOT` in v1.4.4, without forking it. */
+function caRoot(): string {
+	const { CAROOT, XDG_DATA_HOME } = process.env;
+	if (CAROOT) return CAROOT;
+	if (XDG_DATA_HOME) return join(XDG_DATA_HOME, "mkcert");
 
-/**
- * Where mkcert keeps its CA, by its own documented rules, without asking it.
- *
- * `$CAROOT` wins, then the per-platform data directory. Every `buncargo dev`
- * with named hosts on needs this path, and answering from the environment
- * saves forking `mkcert -CAROOT` on every machine that has not moved it.
- */
-function caRootCandidates(): string[] {
-	const explicit = process.env.CAROOT?.trim();
-	if (explicit) return [explicit];
-
-	const home = resolveUserHome();
-	if (process.platform === "darwin") {
-		return [join(home, "Library", "Application Support", "mkcert")];
-	}
-
-	const xdg = process.env.XDG_DATA_HOME?.trim();
-	return [
-		...(xdg ? [join(xdg, "mkcert")] : []),
-		join(home, ".local", "share", "mkcert"),
-	];
-}
-
-function getCaRoot(): string | undefined {
-	for (const candidate of caRootCandidates()) {
-		if (existsSync(join(candidate, CA_FILENAME))) return candidate;
-	}
-
-	// Nothing where it should be: either the CA has never been installed, or
-	// this machine moved it. Only now is asking mkcert itself worth the fork.
-	const bin = resolvedMkcertPath();
-	if (!bin) return undefined;
-
-	const result = runSync([bin, "-CAROOT"]);
-	return result.exitCode === 0 ? result.stdout.trim() : undefined;
+	const dataDir =
+		process.platform === "darwin"
+			? "Library/Application Support"
+			: ".local/share";
+	return join(resolveUserHome(), dataDir, "mkcert");
 }
 
 export function getCaPath(): string | undefined {
-	const root = getCaRoot();
-	if (!root) return undefined;
-
-	const pem = join(root, CA_FILENAME);
+	const pem = join(caRoot(), "rootCA.pem");
 	return existsSync(pem) ? pem : undefined;
 }
 
 /**
- * Where `mkcert -install` puts the CA on Linux, by its own rules: the first
- * anchor directory this distribution has, and a name carrying the serial.
- * `undefined` when none of them exists, so trust cannot be read from disk.
+ * Where `mkcert -install` puts the CA on Linux, by its own rules; `undefined`
+ * when no anchor directory exists, so trust cannot be read from disk.
  */
 export function linuxTrustAnchorPath(
 	serial: string,
@@ -169,18 +138,11 @@ export function linuxTrustAnchorPath(
 /** `unknown`: this platform's trust could not be read, so presence decides. */
 export type CaTrust = "trusted" | "untrusted" | "unknown";
 
-/**
- * How long `security verify-cert` may take. It can block on a keychain or a
- * network revocation check, and it runs on the path every `buncargo dev`
- * takes to named hosts.
- */
+// `security verify-cert` can block on a keychain or a network revocation check,
+// and every `buncargo dev` with named hosts waits on it.
 const VERIFY_CERT_TIMEOUT_MS = 5000;
 
-/**
- * What a failed `security verify-cert` says about trust. Only the check
- * running and answering no is `untrusted`: a missing binary or one that timed
- * out says nothing either way.
- */
+/** Only a check that ran and answered no is `untrusted`: a timeout says nothing. */
 export function verifyCertFailureTrust(error: unknown): CaTrust {
 	const code = (error as NodeJS.ErrnoException).code;
 	const unanswered = code === "ENOENT" || code === "ETIMEDOUT";
@@ -188,10 +150,8 @@ export function verifyCertFailureTrust(error: unknown): CaTrust {
 }
 
 /**
- * Whether the system trusts the CA at `caPath`, not merely whether it exists.
- *
- * `mkcert -uninstall` removes the trust and keeps the CA files, so a check
- * on `rootCA.pem` alone would pass while every named URL fails TLS.
+ * Whether the system trusts the CA at `caPath`: `mkcert -uninstall` removes the
+ * trust and keeps the files, so `rootCA.pem` existing says nothing.
  */
 function readCaTrust(caPath: string): CaTrust {
 	return typedSwitch(
@@ -279,15 +239,17 @@ export function mintCert(
 }
 
 export function installTrust(mkcertPath: string): void {
-	execFileSync(mkcertPath, ["-install"], { stdio: "inherit" });
+	try {
+		execFileSync(mkcertPath, ["-install"], { stdio: "inherit" });
+	} catch (error) {
+		throw new Error(
+			`Could not trust the local certificate authority (${getErrorMessage(error)}). Run \`buncargo hosts install\` again from a terminal.`,
+			{ cause: error },
+		);
+	}
 }
 
 export function uninstallTrust(): void {
 	const bin = resolvedMkcertPath();
-	if (!bin) return;
-	try {
-		execFileSync(bin, ["-uninstall"], { stdio: "inherit" });
-	} catch {
-		// CA may already be gone
-	}
+	if (bin) execFileSync(bin, ["-uninstall"], { stdio: "inherit" });
 }

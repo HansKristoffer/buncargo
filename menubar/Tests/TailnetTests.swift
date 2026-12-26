@@ -49,8 +49,7 @@ private func runsFixture() throws -> Data {
                 await asked.add(peer.name)
                 if peer == phone { throw TailnetError(message: "refused") }
                 return runs
-            }),
-        startTimer: false)
+            }))
 
     store.refresh()
     await store.waitForRefresh()

@@ -24,6 +24,7 @@ export function validateApps(
 ): void {
 	const { errors, claimName, claimPort } = context;
 	const captureOwners = new Map<string, string>();
+	const keyOwners = new Map<string, string>();
 	for (const [name, app] of Object.entries(config.apps ?? {})) {
 		claimName(name, `apps.${name}`);
 		typedSwitch(
@@ -105,7 +106,7 @@ export function validateApps(
 				);
 			}
 			const owner = captureOwners.get(captureName);
-			if (owner && owner !== name) {
+			if (owner) {
 				errors.push(
 					`Capture "${captureName}" is declared by both ${owner} and ${name}`,
 				);
@@ -118,20 +119,23 @@ export function validateApps(
 			}
 		}
 
-		const keys = new Set<string>();
-		const actions = Array.isArray(app.actions) ? app.actions : [];
-		for (const [index, action] of actions.entries()) {
+		for (const [index, action] of (app.actions ?? []).entries()) {
 			const at = `apps.${name}.actions[${index}]`;
+			const owner = keyOwners.get(action.key);
 			if (typeof action.key !== "string" || [...action.key].length !== 1) {
 				errors.push(`${at}.key must be one character`);
 			} else if (isOneOf(BUILT_IN_KEYS, action.key)) {
 				errors.push(
 					`${at}.key "${action.key}" is one of buncargo's own keys (${BUILT_IN_KEYS.join(" ")})`,
 				);
-			} else if (keys.has(action.key)) {
+			} else if (owner === name) {
 				errors.push(`${at}.key "${action.key}" is declared twice`);
+			} else if (owner) {
+				errors.push(
+					`Action key "${action.key}" is declared by both ${owner} and ${name}`,
+				);
 			}
-			if (typeof action.key === "string") keys.add(action.key);
+			keyOwners.set(action.key, name);
 			if (typeof action.label !== "string" || !action.label.trim())
 				errors.push(`${at}.label must be a nonempty string`);
 			if (!app.captures?.[action.open])
@@ -175,17 +179,6 @@ export function validateApps(
 			const cycle = findCycle(config.apps, (app) => app[field]);
 			if (cycle) errors.push(`Circular ${field} dependency: ${cycle}`);
 		}
-
-		const keyOwners = new Map<string, string>();
-		for (const [name, app] of Object.entries(config.apps))
-			for (const action of Array.isArray(app.actions) ? app.actions : []) {
-				const owner = keyOwners.get(action.key);
-				if (owner && owner !== name)
-					errors.push(
-						`Action key "${action.key}" is declared by both ${owner} and ${name}`,
-					);
-				keyOwners.set(action.key, name);
-			}
 
 		const interactiveApps = Object.entries(config.apps)
 			.filter(([, app]) => app.interactive)

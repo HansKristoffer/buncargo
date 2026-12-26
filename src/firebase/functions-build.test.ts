@@ -40,4 +40,23 @@ describe("computeFunctionsBuildFingerprint", () => {
 		writeFileSync(join(root, "src/index.ts"), "export const v = 2;\n");
 		expect(computeFunctionsBuildFingerprint(input)).not.toBe(first);
 	});
+
+	it("reads a path declared inside node_modules, but no node_modules below one", () => {
+		const root = tempDir("buncargo-fn-fp-");
+		const client = join(root, "node_modules/client");
+		mkdirSync(join(client, "node_modules/dep"), { recursive: true });
+		const fingerprint = () =>
+			computeFunctionsBuildFingerprint({
+				build: { command: "build", watch: { paths: ["node_modules/client"] } },
+				watchDir: root,
+				outputDir: join(root, "dist"),
+			});
+
+		const first = fingerprint();
+		expect(first).toBeDefined();
+		writeFileSync(join(client, "node_modules/dep/index.js"), "installed\n");
+		expect(fingerprint()).toBe(first);
+		writeFileSync(join(client, "index.js"), "generated\n");
+		expect(fingerprint()).not.toBe(first);
+	});
 });

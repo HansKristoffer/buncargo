@@ -4,16 +4,9 @@ import { execAsync, runSync } from "./exec";
 import { collectProcessTree } from "./signal-tree";
 
 /**
- * One reading of every TCP listener on the machine.
- *
- * Asking per port costs a fork per port and per owner. On macOS a single
- * `lsof` answers every port at once. On Linux we read `/proc/net/tcp{,6}` and
- * `/proc/<pid>/{fd,comm,cwd}` directly, forking nothing and skipping the
- * `/proc/<pid>/fd` scan altogether when none of the asked ports is listening.
- *
- * Everything here degrades to "nothing found" rather than throwing: a machine
- * without `lsof` or `/proc`, or a sandbox that refuses them, must still be
- * able to start a dev environment.
+ * One reading of every TCP listener on the machine: `/proc` on Linux, one
+ * `lsof` on macOS. Everything degrades to "nothing found" rather than throwing:
+ * a sandbox that refuses both must still be able to start a dev environment.
  */
 
 export interface ListenerSnapshot {
@@ -25,6 +18,17 @@ export interface ListenerSnapshot {
 
 export function emptyListenerSnapshot(): ListenerSnapshot {
 	return { pidsByPort: new Map(), commandByPid: new Map() };
+}
+
+/** Two sockets of one process on a port (IPv4 and IPv6) are one pid. */
+function addListener(
+	{ pidsByPort }: ListenerSnapshot,
+	port: number,
+	pid: number,
+): void {
+	const pids = pidsByPort.get(port);
+	if (!pids) pidsByPort.set(port, [pid]);
+	else if (!pids.includes(pid)) pids.push(pid);
 }
 
 /** Host port → listening socket inode → owning uid from `/proc/net/tcp{,6}`. */
@@ -59,17 +63,17 @@ export function* procNetTcpRows(
 export function parseProcNetTcp(
 	content: string,
 	wantPorts?: ReadonlySet<number>,
-	target: ListeningInodesByPort = new Map(),
 ): ListeningInodesByPort {
+	const inodesByPort: ListeningInodesByPort = new Map();
 	for (const { port, uid, inode } of procNetTcpRows(content, "0A")) {
 		if (inode === "0") continue;
 		if (wantPorts && !wantPorts.has(port)) continue;
 
-		const existing = target.get(port);
+		const existing = inodesByPort.get(port);
 		if (existing) existing.set(inode, uid);
-		else target.set(port, new Map([[inode, uid]]));
+		else inodesByPort.set(port, new Map([[inode, uid]]));
 	}
-	return target;
+	return inodesByPort;
 }
 
 /** One map from both tables; undefined when neither could be read. */
@@ -79,11 +83,7 @@ function listeningInodes(
 ): ListeningInodesByPort | undefined {
 	const readable = tables.filter((table) => table !== undefined);
 	if (readable.length === 0) return undefined;
-
-	const wanted = ports && new Set(ports);
-	const inodesByPort: ListeningInodesByPort = new Map();
-	for (const table of readable) parseProcNetTcp(table, wanted, inodesByPort);
-	return inodesByPort;
+	return parseProcNetTcp(readable.join("\n"), ports && new Set(ports));
 }
 
 /**
@@ -151,29 +151,27 @@ export function resolveLinuxInodeOwners(
 	const filterUid =
 		currentUid !== undefined && currentUid !== 0 ? currentUid : undefined;
 
-	const portsByInode = new Map<string, number[]>();
+	const portByInode = new Map<string, number>();
 	for (const [port, inodes] of inodesByPort) {
 		for (const [inode, uid] of inodes) {
 			if (filterUid !== undefined && uid !== filterUid) continue;
-			const list = portsByInode.get(inode);
-			if (!list) portsByInode.set(inode, [port]);
-			else if (!list.includes(port)) list.push(port);
+			portByInode.set(inode, port);
 		}
 	}
-	if (portsByInode.size === 0) return emptyListenerSnapshot();
+	if (portByInode.size === 0) return emptyListenerSnapshot();
 
 	const likely = socketHolders(
-		portsByInode,
+		portByInode,
 		likelyPids.flatMap(collectProcessTree),
 	);
-	return likely.found.size === portsByInode.size
+	return likely.found.size === portByInode.size
 		? likely.snapshot
-		: socketHolders(portsByInode, everyPid()).snapshot;
+		: socketHolders(portByInode, everyPid()).snapshot;
 }
 
 /** Which of `pids` hold the sockets, by `/proc/<pid>/fd`, and the sockets they hold. */
 function socketHolders(
-	portsByInode: ReadonlyMap<string, readonly number[]>,
+	portByInode: ReadonlyMap<string, number>,
 	pids: readonly number[],
 ) {
 	const snapshot = emptyListenerSnapshot();
@@ -197,16 +195,12 @@ function socketHolders(
 			}
 			if (!link.startsWith("socket:[")) continue;
 			const inode = link.slice(8, -1);
-			const ports = portsByInode.get(inode);
-			if (!ports) continue;
+			const port = portByInode.get(inode);
+			if (port === undefined) continue;
 
 			matched = true;
 			found.add(inode);
-			for (const port of ports) {
-				const list = snapshot.pidsByPort.get(port);
-				if (!list) snapshot.pidsByPort.set(port, [pid]);
-				else if (!list.includes(pid)) list.push(pid);
-			}
+			addListener(snapshot, port, pid);
 		}
 
 		if (matched) {
@@ -222,11 +216,7 @@ function socketHolders(
 	return { snapshot, found };
 }
 
-/**
- * Host port from an `lsof` name field (`*:3000`, `127.0.0.1:5432`,
- * `[::1]:5173`): the last colon is the port separator in all three, so an
- * IPv6 address needs no unwrapping.
- */
+/** Host port from an `lsof` name field (`*:3000`, `127.0.0.1:5432`, `[::1]:5173`). */
 function portFromLsofName(name: string): number | undefined {
 	const colon = name.lastIndexOf(":");
 	if (colon === -1) return undefined;
@@ -241,63 +231,39 @@ function pidFromLsofField(value: string): number | undefined {
 }
 
 /**
- * Parse `lsof -F pcn` output.
- *
- * The format is a stream of one-letter-prefixed lines: `p` opens a process
- * block, `c` names it, and each `n` is one of its files, here one listening
- * socket, because the caller filtered on `-sTCP:LISTEN`.
+ * The fields of `lsof -F` output: one-letter-prefixed lines, where `p` opens a
+ * process block and every field up to the next `p` belongs to that pid.
  */
-function parseListenerSnapshot(output: string): ListenerSnapshot {
-	const snapshot = emptyListenerSnapshot();
+function* lsofFields(
+	output: string,
+): Generator<{ pid: number; field: string; value: string }> {
 	let pid: number | undefined;
-
 	for (const line of output.split("\n")) {
 		const field = line[0];
-		const value = line.slice(1);
-		if (field === "p") {
-			pid = pidFromLsofField(value);
-			continue;
-		}
-		if (pid === undefined) continue;
-
-		if (field === "c") {
-			snapshot.commandByPid.set(pid, value.trim());
-			continue;
-		}
-		if (field !== "n") continue;
-
-		const port = portFromLsofName(value.trim());
-		if (port === undefined) continue;
-		const existing = snapshot.pidsByPort.get(port);
-		if (!existing) {
-			snapshot.pidsByPort.set(port, [pid]);
-		} else if (!existing.includes(pid)) {
-			// A server bound to both loopback families is two sockets, one pid.
-			existing.push(pid);
-		}
+		const value = line.slice(1).trim();
+		if (field === "p") pid = pidFromLsofField(value);
+		else if (pid !== undefined) yield { pid, field, value };
 	}
+}
 
+/** Parse `lsof -sTCP:LISTEN -F pcn` output: `c` names the process, each `n` is a socket. */
+function parseListenerSnapshot(output: string): ListenerSnapshot {
+	const snapshot = emptyListenerSnapshot();
+	for (const { pid, field, value } of lsofFields(output)) {
+		if (field === "c") snapshot.commandByPid.set(pid, value);
+		if (field !== "n") continue;
+		const port = portFromLsofName(value);
+		if (port !== undefined) addListener(snapshot, port, pid);
+	}
 	return snapshot;
 }
 
 /** Parse `lsof -d cwd -F pn` output into `pid -> working directory`. */
 function parseProcessCwds(output: string): Map<number, string> {
 	const cwds = new Map<number, string>();
-	let pid: number | undefined;
-
-	for (const line of output.split("\n")) {
-		const field = line[0];
-		const value = line.slice(1);
-		if (field === "p") {
-			pid = pidFromLsofField(value);
-			continue;
-		}
-		if (field === "n" && pid !== undefined) {
-			const cwd = value.trim();
-			if (cwd) cwds.set(pid, cwd);
-		}
+	for (const { pid, field, value } of lsofFields(output)) {
+		if (field === "n" && value) cwds.set(pid, value);
 	}
-
 	return cwds;
 }
 
@@ -359,11 +325,8 @@ export function readListenerSnapshot(
 }
 
 /**
- * Working directories for a set of pids, in one call.
- *
- * Only asked for the handful of processes that turned out to hold a port this
- * run cares about. The cwd is what separates an orphan of this repo, which is
- * killed, from a stranger's process, which is not.
+ * Working directories for a set of pids, in one call. The cwd is what separates
+ * an orphan of this repo, which is killed, from a stranger's process.
  */
 export function readProcessCwds(pids: number[]): Map<number, string> {
 	if (pids.length === 0) return new Map();
@@ -387,14 +350,10 @@ export async function readListenerSnapshotAsync(
 	signal?: AbortSignal,
 	ports?: readonly number[],
 ): Promise<ListenerSnapshot> {
-	signal?.throwIfAborted();
 	if (ports?.length === 0) return emptyListenerSnapshot();
 
 	const linux = await readLinuxListeningInodesAsync(signal, ports);
-	if (linux !== undefined) {
-		signal?.throwIfAborted();
-		return resolveLinuxInodeOwners(linux);
-	}
+	if (linux !== undefined) return resolveLinuxInodeOwners(linux);
 
 	return parseListenerSnapshot(
 		await lsofAsync(lsofListenersArgv(ports), signal),

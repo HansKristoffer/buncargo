@@ -39,7 +39,6 @@ struct StatusDot: View {
 struct IconButton: View {
     let symbol: String
     let help: String
-    var tint: Color = .secondary
     let action: () -> Void
 
     @State private var hovering = false
@@ -48,7 +47,7 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(hovering ? .primary : tint)
+                .foregroundStyle(hovering ? Color.primary : .secondary)
                 .frame(width: 18, height: 18)
                 .contentShape(Rectangle())
         }
@@ -145,10 +144,7 @@ struct TaskRow: View {
 /// The hover panel: every app and service of one run.
 struct RunDetailView: View {
     let run: Run
-    let onStop: (String?) -> Void
-    let onSimulator: (String) -> Void
-    let onRunTask: (String) -> Void
-    let isRunningTask: (String) -> Bool
+    @ObservedObject var stopper: StopCoordinator
 
     private var hostsActive: Bool { run.hosts?.active ?? false }
 
@@ -159,13 +155,14 @@ struct RunDetailView: View {
                 ForEach(run.apps) { app in
                     LocalTargetRow(
                         name: app.name,
-                        status: app.state,
-                        url: app.preferredURL(hostsActive: hostsActive),
-                        openable: app.url != nil || app.openUrl != nil,
+                        status: app.status,
+                        url: app.openUrl ?? "",
+                        openable: app.openUrl != nil,
                         publicUrl: app.publicUrl,
                         tablePlusUrl: nil,
-                        onStop: { onStop(app.name) },
-                        onSimulator: app.hasSimulator ? { onSimulator(app.name) } : nil
+                        onStop: { stopper.request(run: run, target: app.name) },
+                        onSimulator: app.hasSimulator
+                            ? { stopper.openSimulator(run: run, app: app.name) } : nil
                     )
                 }
             }
@@ -185,7 +182,7 @@ struct RunDetailView: View {
                         publicUrl: service.publicUrl,
                         tablePlusUrl: service.tablePlusUrl,
                         problem: service.problem?.detail,
-                        onStop: { onStop(service.name) }
+                        onStop: { stopper.request(run: run, target: service.name) }
                     )
                 }
             }
@@ -206,8 +203,8 @@ struct RunDetailView: View {
                 ForEach(tasks) { task in
                     TaskRow(
                         task: task,
-                        running: isRunningTask(task.name),
-                        onRun: { onRunTask(task.name) }
+                        running: stopper.isRunningTask(run, task.name),
+                        onRun: { stopper.runTask(run: run, task: task.name) }
                     )
                 }
             }
@@ -215,7 +212,7 @@ struct RunDetailView: View {
             HStack(spacing: 10) {
                 Button("Reveal in Finder") { Actions.revealInFinder(run.root) }
                 Spacer()
-                Button("Stop run") { onStop(nil) }
+                Button("Stop run") { stopper.request(run: run, target: nil) }
                     .foregroundStyle(.red)
             }
         }
@@ -225,10 +222,7 @@ struct RunDetailView: View {
 /// One checkout: status dot, name, branch, Open, and the detail chevron.
 struct RunRow: View {
     let run: Run
-    let onStop: (String?) -> Void
-    let onSimulator: (String) -> Void
-    let onRunTask: (String) -> Void
-    let isRunningTask: (String) -> Bool
+    let stopper: StopCoordinator
 
     var body: some View {
         EnvironmentRow(
@@ -236,27 +230,19 @@ struct RunRow: View {
             subtitle: run.subtitle,
             status: run.state
         ) {
-            if let primary = run.primary, primary.state != .stopped {
-                Button("Open") {
-                    Actions.open(primary.preferredURL(hostsActive: run.hosts?.active ?? false))
-                }
-                .font(.system(size: 11))
-                .help("Open \(primary.name)")
+            if let primary = run.primary, primary.status != .stopped, let url = primary.openUrl {
+                Button("Open") { Actions.open(url) }
+                    .font(.system(size: 11))
+                    .help("Open \(primary.name)")
             }
 
             if let expo = run.simulatorApp {
                 IconButton(symbol: "iphone", help: "Open \(expo.name) in this checkout's simulator") {
-                    onSimulator(expo.name)
+                    stopper.openSimulator(run: run, app: expo.name)
                 }
             }
         } detail: {
-            RunDetailView(
-                run: run,
-                onStop: onStop,
-                onSimulator: onSimulator,
-                onRunTask: onRunTask,
-                isRunningTask: isRunningTask
-            )
+            RunDetailView(run: run, stopper: stopper)
         }
     }
 }

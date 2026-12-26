@@ -9,8 +9,8 @@ describe("createPrivilegedRunner", () => {
 
 	const sibling = `/etc/.hosts.buncargo-${process.pid}.tmp`;
 
-	// `sudo cp` onto /etc/hosts truncated it in place, and every name
-	// resolution on the machine reads it, `localhost` included.
+	// Every name resolution on the machine reads /etc/hosts, so it is never
+	// truncated in place.
 	it("replaces a root-owned file by a rename from a sibling, never in place", () => {
 		const commands: string[][] = [];
 		const runner = createPrivilegedRunner({

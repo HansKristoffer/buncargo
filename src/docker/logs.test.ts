@@ -52,6 +52,7 @@ describe("diagnosing a Docker service", () => {
 				root: fake.root,
 				projectName: "demo",
 				serviceName: "migrate",
+				timeoutMs: 60_000,
 			}),
 		).toBeUndefined();
 	});

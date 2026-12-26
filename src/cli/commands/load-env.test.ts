@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	buildRunEntry,
 	publishRun,
 	type RunEntry,
 	readLiveRuns,
 } from "../../core/run-registry";
+import { ownRunEntry, runApp } from "../../core/run-registry.testing";
 import {
 	freePorts,
 	NOT_CI,
@@ -74,6 +74,20 @@ function runCli(root: string, ...args: string[]) {
 	return runCliIn(root, args, { env: NOT_CI });
 }
 
+/** A live run of `core` on `port`, started with `profile`. */
+function publishCoreRun(root: string, port: number, profile: string) {
+	return publishRun(
+		ownRunEntry({
+			sessionId: `live-${profile}-session`,
+			projectPrefix: "kanpla",
+			projectName: "kanpla",
+			root,
+			profile,
+			apps: [runApp("core", port)],
+		}),
+	);
+}
+
 afterEach(async () => {
 	for (const fn of cleanups.splice(0).reverse()) await fn();
 });
@@ -87,12 +101,11 @@ describe("selectActiveRunProfile & collectActiveRunPorts", () => {
 
 		const runs: RunEntry[] = [
 			{
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "old",
 					projectPrefix: "app",
 					projectName: "app",
 					root,
-					isWorktree: false,
 					profile: "default",
 				}),
 				startedAt: "2026-01-01T09:00:00.000Z",
@@ -100,13 +113,12 @@ describe("selectActiveRunProfile & collectActiveRunPorts", () => {
 				apps: [{ name: "core", status: "ready", port: 8100 }],
 			},
 			{
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "ci",
 					projectPrefix: "app",
 					projectName: "app-ci-1",
 					suffix: "ci-1",
 					root,
-					isWorktree: false,
 					profile: "ci",
 				}),
 				startedAt: "2026-01-01T12:00:00.000Z",
@@ -114,12 +126,11 @@ describe("selectActiveRunProfile & collectActiveRunPorts", () => {
 				apps: [{ name: "core", status: "ready", port: 8999 }],
 			},
 			{
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "newest",
 					projectPrefix: "app",
 					projectName: "app",
 					root,
-					isWorktree: false,
 					profile: "local",
 				}),
 				startedAt: "2026-01-01T10:00:00.000Z",
@@ -129,12 +140,12 @@ describe("selectActiveRunProfile & collectActiveRunPorts", () => {
 				],
 			},
 			{
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "other-checkout",
 					projectPrefix: "app",
 					projectName: "app-other",
 					root: other,
-					isWorktree: true,
+					worktree: "wt",
 					profile: "cloud",
 				}),
 				startedAt: "2026-01-01T11:00:00.000Z",
@@ -184,25 +195,7 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 		const root = makeFixture();
 		const [livePort] = freePorts(1);
 
-		await publishRun({
-			...buildRunEntry({
-				sessionId: "live-local-session",
-				projectPrefix: "kanpla",
-				projectName: "kanpla",
-				root,
-				isWorktree: false,
-				profile: "local",
-			}),
-			apps: [
-				{
-					name: "core",
-					status: "ready",
-					port: livePort,
-					url: `http://localhost:${livePort}`,
-					loopbackUrl: `http://localhost:${livePort}`,
-				},
-			],
-		});
+		await publishCoreRun(root, livePort, "local");
 
 		// `buncargo run` without --profile inherits `local` profile and the live port/URL.
 		const inheritedRun = runCli(root, "run", "gen:bb");
@@ -259,33 +252,13 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 	it("falls back cleanly when the active run recorded a profile removed from dev.config.ts", async () => {
 		const root = makeFixture();
 		const [livePort] = freePorts(1);
-		await publishRun({
-			...buildRunEntry({
-				sessionId: "stale-profile-session",
-				projectPrefix: "kanpla",
-				projectName: "kanpla",
-				root,
-				isWorktree: false,
-				profile: "removed-profile",
-			}),
-			apps: [
-				{
-					name: "core",
-					status: "ready",
-					port: livePort,
-					url: `http://localhost:${livePort}`,
-					loopbackUrl: `http://localhost:${livePort}`,
-				},
-			],
-		});
+		await publishCoreRun(root, livePort, "removed-profile");
 
 		const shown = runCli(root, "env");
 		expect(shown.exitCode).toBe(0);
 		const { vars, portOffset } = JSON.parse(shown.stdout) as EnvJson;
 		expect(vars.PROFILE_NAME).toBe("default");
 		expect(vars.CORE_PORT).toBe(String(livePort));
-		if (livePort >= 8080) {
-			expect(portOffset).toBe(livePort - 8080);
-		}
+		expect(portOffset).toBe(livePort - 8080);
 	});
 });

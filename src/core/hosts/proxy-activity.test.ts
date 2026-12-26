@@ -58,8 +58,7 @@ describe("createProxyActivityRecorder", () => {
 		expect(writes).toEqual([{}, { "/repo": 1_000_000 }, {}]);
 	});
 
-	// Only the reload loop flushed. A loop that stalled lost every request
-	// the proxy still served, and the file went stale for readers.
+	// The reload loop can stall while the proxy still serves.
 	it("writes a due request from the request path, without the reload loop", async () => {
 		let clock = 1_000_000;
 		const { promise: written, resolve } =

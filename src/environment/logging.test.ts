@@ -3,25 +3,14 @@ import { resolveServices } from "../config/resolve";
 import { useEnv } from "../core/test-env.testing";
 import { formatBannerHeader, formatEnvironmentBanner } from "./logging";
 
-function visible(text: string): string {
-	const esc = String.fromCharCode(27);
-	return text.split(esc).reduce((out, part, index) => {
-		if (index === 0) return part;
-		if (part.startsWith("]8;;")) return out;
-		if (part.startsWith("\\")) return `${out}${part.slice(1)}`;
-		const end = part.indexOf("m");
-		return end === -1 ? `${out}${part}` : `${out}${part.slice(end + 1)}`;
-	}, "");
-}
-
 function visibleLines(input: Parameters<typeof formatEnvironmentBanner>[0]) {
-	return formatEnvironmentBanner(input).map(visible);
+	return formatEnvironmentBanner(input).map((line) => Bun.stripANSI(line));
 }
 
 describe("formatBannerHeader", () => {
 	it("puts the worktree name first so stacked terminals are scannable", () => {
 		expect(
-			visible(
+			Bun.stripANSI(
 				formatBannerHeader({
 					label: "Dev Environment",
 					projectPrefix: "gey",
@@ -34,7 +23,7 @@ describe("formatBannerHeader", () => {
 
 	it("omits worktree chrome on the main checkout", () => {
 		expect(
-			visible(
+			Bun.stripANSI(
 				formatBannerHeader({
 					label: "Dev Environment",
 					projectPrefix: "gey",
@@ -81,8 +70,6 @@ describe("formatEnvironmentBanner", () => {
 		});
 
 		expect(lines).toContain("  🐳  buncargo-playground  +7800");
-		expect(lines.some((line) => line.includes("Worktree:"))).toBe(false);
-		expect(lines.some((line) => line.includes("Port offset:"))).toBe(false);
 		expect(
 			lines.some((line) =>
 				line.includes(
@@ -91,7 +78,6 @@ describe("formatEnvironmentBanner", () => {
 			),
 		).toBe(true);
 		expect(lines).toContain("       TablePlus");
-		expect(lines.some((line) => line.includes("schema=public"))).toBe(false);
 		expect(
 			lines.some(
 				(line) =>
@@ -148,6 +134,6 @@ describe("formatEnvironmentBanner", () => {
 		}).join("\n");
 		expect(raw).toContain(`${String.fromCharCode(27)}]8;;postgresql://`);
 		expect(raw).toContain("tLSMode=0");
-		expect(visible(raw)).toContain("TablePlus");
+		expect(Bun.stripANSI(raw)).toContain("TablePlus");
 	});
 });

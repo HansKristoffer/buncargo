@@ -1,5 +1,12 @@
-import { isRecord } from "hanzio";
+import { isString } from "hanzio";
 import { withFileLock } from "./file-lock";
+import {
+	type Guarded,
+	isFiniteNumber,
+	nullable,
+	object,
+	optional,
+} from "./json-shape";
 import {
 	processIdentityMatcherAsync,
 	readCurrentProcessIdentityAsync,
@@ -19,20 +26,22 @@ import { chownToInvokingUser, stateFilePath } from "./state-paths";
  * is gone holds nothing.
  */
 
-export interface LeaseEntry {
-	key: string;
-	sessionId: string;
+const isLeaseEntry = object({
+	key: isString,
+	sessionId: isString,
 	/** The run's process holding it. */
-	pid: number;
-	processIdentity?: string;
+	pid: isFiniteNumber,
+	processIdentity: optional(isString),
 	/** The app it was taken for. */
-	app: string;
-	projectName: string;
-	root: string;
-	worktree: string | null;
-	branch?: string;
-	acquiredAt: string;
-}
+	app: isString,
+	projectName: isString,
+	root: isString,
+	worktree: nullable(isString),
+	branch: optional(isString),
+	acquiredAt: isString,
+});
+
+export type LeaseEntry = Guarded<typeof isLeaseEntry>;
 
 export type LeaseRequest = Omit<
 	LeaseEntry,
@@ -40,21 +49,6 @@ export type LeaseRequest = Omit<
 >;
 
 type LeaseResult = { ok: true } | { ok: false; holder: LeaseEntry };
-
-const FILENAME = "leases.json";
-
-function isLeaseEntry(value: unknown): value is LeaseEntry {
-	return (
-		isRecord(value) &&
-		typeof value.key === "string" &&
-		typeof value.sessionId === "string" &&
-		typeof value.pid === "number" &&
-		typeof value.app === "string" &&
-		typeof value.projectName === "string" &&
-		typeof value.root === "string" &&
-		typeof value.acquiredAt === "string"
-	);
-}
 
 const registry = defineListRegistry<LeaseEntry>({
 	version: 1,
@@ -64,12 +58,12 @@ const registry = defineListRegistry<LeaseEntry>({
 });
 
 function getLeasesPath(): string {
-	return stateFilePath(FILENAME);
+	return stateFilePath("leases.json");
 }
 
 async function liveOnly(entries: LeaseEntry[]): Promise<LeaseEntry[]> {
 	const alive = await processIdentityMatcherAsync(entries);
-	return entries.filter((entry) => alive(entry.pid, entry.processIdentity));
+	return entries.filter(alive);
 }
 
 /** Who holds what right now. */

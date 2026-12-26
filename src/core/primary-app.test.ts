@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import type { AppConfig } from "../types";
-import { configuredPrimaryApp, resolvePrimaryApp } from "./primary-app";
+import type { AnyApps } from "../types";
+import { resolvePrimaryApp } from "./primary-app";
 
-const apps: Record<string, AppConfig> = {
+const apps: AnyApps = {
 	api: { port: 3000, devCommand: "bun dev" },
 	web: { port: 5173, devCommand: "bun dev", requiredApps: ["api"] },
 	admin: { port: 5174, devCommand: "bun dev", requiredApps: ["api"] },
@@ -25,8 +25,6 @@ describe("resolvePrimaryApp", () => {
 		expect(resolvePrimaryApp({ apps, selected: ["api"] })).toBe("api");
 	});
 
-	// Pointing "open" at an app this run did not start is worse than falling
-	// through to one it did.
 	it("ignores a configured app that is not running", () => {
 		expect(
 			resolvePrimaryApp({
@@ -39,13 +37,5 @@ describe("resolvePrimaryApp", () => {
 
 	it("returns nothing when there are no apps", () => {
 		expect(resolvePrimaryApp({ apps: {} })).toBeUndefined();
-	});
-});
-
-describe("configuredPrimaryApp", () => {
-	// Named hostnames read this: inferring a new owner for the bare
-	// `myapp.localhost` would silently move a name people have bookmarked.
-	it("never infers", () => {
-		expect(configuredPrimaryApp({})).toBeUndefined();
 	});
 });

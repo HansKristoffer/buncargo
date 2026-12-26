@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { recordStartupMetric } from "./startup-metrics";
-import { createNoopPhaseTimer, createPhaseTimer, withPhase } from "./timing";
+import { createPhaseTimer, withPhase } from "./timing";
 
 describe("startup timing", () => {
 	it("includes entry time, failures, and numeric counters in a single report", async () => {
@@ -31,12 +31,6 @@ describe("startup timing", () => {
 			phases: [{ name: "config", durationMs: 10 }],
 			counters: { subprocesses: 2 },
 		});
-	});
-
-	it("hands back what it measured and records nothing when disabled", async () => {
-		const timer = createNoopPhaseTimer();
-		expect(await timer.measure("work", async () => 42)).toBe(42);
-		expect(timer.phases()).toEqual([]);
 	});
 
 	it("isolates metric counters and ambient phases between concurrent runs", async () => {

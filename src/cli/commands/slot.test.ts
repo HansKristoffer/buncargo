@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NOT_CI, useTempDirs } from "../../core/test-env.testing";
@@ -35,6 +35,10 @@ describe("buncargo slot", () => {
 		expect(tokens).toBe("");
 		expect(slot).toBe(join(result.home, ".buncargo/check-slots/0.lock"));
 		// Released once the command ended.
-		expect(readdirSync(join(result.home, ".buncargo/check-slots"))).toEqual([]);
+		expect(readFileSync(slot, "utf8")).toBe("");
+	});
+
+	it("exits 128 + N when a signal ends the command", () => {
+		expect(runSlot(["--", "sh", "-c", "kill -TERM $$"]).exitCode).toBe(143);
 	});
 });

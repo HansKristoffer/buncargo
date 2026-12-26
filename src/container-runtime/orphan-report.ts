@@ -1,11 +1,6 @@
 /**
  * The watchdog's orphaned-volume report: the volumes `buncargo prune` would
- * propose, said in the watchdog's log.
- *
- * Report only. A volume is the database, so nothing here removes one: the
- * only removals are a confirmed `buncargo prune` and a machine's opt-in for
- * deleted checkouts (see AGENTS.md). Without the opt-in, the volumes of a
- * deleted checkout build up until someone runs `prune` by hand.
+ * propose, said in the watchdog's log. Nothing here removes one.
  */
 
 import type { OffsetClaim } from "../core/offset-claims";
@@ -33,13 +28,10 @@ interface OrphanVolumeReportDeps {
 
 /**
  * A reporter for the sweep. Each call is a no-op until the interval has passed,
- * and it logs only when the set of orphaned volumes has changed since the last
- * report, so a standing set is said once rather than every hour.
+ * and it logs only when the set of orphaned volumes has changed.
  *
- * `answered` is the runtimes the sweep reached this pass. Only their volumes
- * are judged, and only against their own containers, so a runtime that is not
- * installed or not up neither adds to the report nor hides anything in it.
- * `snapshot` is what the sweep left standing and the runs it read.
+ * `answered` is the runtimes the sweep reached this pass: only their volumes
+ * are judged. `snapshot` is what the sweep left standing and the runs it read.
  */
 export function orphanVolumeReporter(deps: OrphanVolumeReportDeps) {
 	let nextAt = 0;

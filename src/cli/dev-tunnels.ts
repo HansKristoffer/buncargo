@@ -133,14 +133,9 @@ export function createTunnelCoordinator(
 	}
 
 	function openOwnedTunnels(signal?: AbortSignal): Promise<void> {
-		// Shared while it is under way; a failed or cancelled open is
-		// forgotten, its targets still pending, so the next call tries again.
 		opening ??= performOpen(
 			anySignal(openingController.signal, signal, runSignal),
-		).catch((error: unknown) => {
-			opening = undefined;
-			throw error;
-		});
+		);
 		return opening;
 	}
 
@@ -200,11 +195,8 @@ export function createTunnelCoordinator(
 
 /**
  * The tunnel URLs live runs of this checkout record for apps this run
- * reuses. The run serving a reused app is the one whose tunnel reaches it,
- * and its entry is live only while that process (by pid and identity) is,
- * so a URL from a run that ended is never inherited. The port must match:
- * the URL reaches the app on the port it was opened for. A `publicUrl` that
- * is no tunnel's (one the app printed) belongs to that run's process.
+ * reuses. The port must match: a tunnel reaches the port it was opened for.
+ * A `publicUrl` that is no tunnel's (one the app printed) stays that run's.
  */
 function reusablePublicUrls(
 	runs: readonly RunEntry[],

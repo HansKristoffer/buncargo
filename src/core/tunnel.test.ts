@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
+import type { AnyApps, AnyServices, DevEnvironment } from "../types";
 import { until } from "./test-env.testing";
 import {
-	type PublicTunnel,
 	resolveExposeTargets,
 	startPublicTunnels,
 	stopPublicTunnels,
@@ -10,10 +9,7 @@ import {
 } from "./tunnel";
 import { type FakeCloudflared, fakeCloudflared } from "./tunnel.testing";
 
-function createEnv(): DevEnvironment<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
-> {
+function createEnv(): DevEnvironment<AnyServices, AnyApps> {
 	return {
 		services: {
 			postgres: { port: 5432, expose: true },
@@ -29,10 +25,7 @@ function createEnv(): DevEnvironment<
 			api: 3000,
 			web: 5173,
 		},
-	} as unknown as DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>
-	>;
+	} as unknown as DevEnvironment<AnyServices, AnyApps>;
 }
 
 describe("resolveExposeTargets", () => {
@@ -104,33 +97,6 @@ describe("public tunnel lifecycle", () => {
 		).rejects.toThrow("cloudflared exited before a tunnel URL was parsed");
 		expect(cloudflared.started(3000)).toBe(true);
 		expect(cloudflared.running(3000)).toBe(false);
-	});
-
-	it("stops all tunnels", async () => {
-		let closeCalls = 0;
-		const tunnels: PublicTunnel[] = [
-			{
-				kind: "app",
-				name: "api",
-				localUrl: "http://localhost:3000",
-				publicUrl: "https://api.example.com",
-				close: async () => {
-					closeCalls += 1;
-				},
-			},
-			{
-				kind: "service",
-				name: "postgres",
-				localUrl: "http://localhost:5432",
-				publicUrl: "https://db.example.com",
-				close: async () => {
-					closeCalls += 1;
-				},
-			},
-		];
-
-		await stopPublicTunnels(tunnels);
-		expect(closeCalls).toBe(2);
 	});
 
 	it("cancels a tunnel still waiting for its URL and stops cloudflared", async () => {

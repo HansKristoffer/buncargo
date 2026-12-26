@@ -14,7 +14,6 @@ import type { BuncargoViteConfig, BuncargoViteProxyRule } from "./index";
 export interface BuncargoViteEnvironment {
 	port?: number;
 	allowedHosts: string[];
-	proxy?: Record<string, BuncargoViteProxyRule>;
 }
 
 /**
@@ -88,15 +87,16 @@ export function resolveBuncargoViteProxy(
 export function buildBuncargoViteConfig(
 	environment: BuncargoViteEnvironment,
 	host: string,
+	proxy: Record<string, BuncargoViteProxyRule>,
 ): BuncargoViteConfig {
-	const { port, allowedHosts, proxy } = environment;
+	const { port, allowedHosts } = environment;
 
 	return {
 		server: {
 			...(port === undefined ? {} : { port, strictPort: true }),
 			host,
 			...(allowedHosts.length > 0 ? { allowedHosts } : {}),
-			...(proxy && Object.keys(proxy).length > 0 ? { proxy } : {}),
+			...(Object.keys(proxy).length > 0 ? { proxy } : {}),
 		},
 	};
 }

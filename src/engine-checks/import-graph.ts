@@ -16,7 +16,7 @@ function packageName(specifier: string): string {
 	if (specifier.startsWith("@") && parts.length >= 2) {
 		return `${parts[0]}/${parts[1]}`;
 	}
-	return parts[0] ?? specifier;
+	return parts[0];
 }
 
 function defaultCompilerOptions(ts: ClassicTypescript): TS.CompilerOptions {

@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { defineDevConfig } from "../../config/define-config";
 import { resolveApps } from "../../config/resolve";
 import { createDevEnvironment } from "../../environment";
-import { readCurrentProcessIdentity } from "../process-identity";
+import { readProcessIdentity } from "../process-identity";
 import { until, useTempDirs, useTempHome } from "../test-env.testing";
 import { AppSupervision } from "./app-supervision";
 import { startDevServers } from "./dev-servers";
+import { isProcessAlive } from "./lifecycle";
 import type { AppChild } from "./pty-app";
+import { workerApp } from "./supervised-app.testing";
 import {
 	decideWorkerClaim,
 	findWorker,
@@ -76,8 +78,8 @@ it("serializes simultaneous worker starts and supports explicit takeover", async
 			() => ({}),
 			{},
 			{
+				portMode: "offset",
 				verbose: false,
-				skipContainers: true,
 				waitForHealth: async () => {},
 			},
 		);
@@ -110,8 +112,8 @@ it("an unexpected zero exit fails supervision and reports the worker", async () 
 			() => ({}),
 			{},
 			{
+				portMode: "offset",
 				verbose: false,
-				skipContainers: true,
 				waitForExit: true,
 				waitForHealth: async () => {},
 				onAppPhase: (name, life) => {
@@ -132,8 +134,8 @@ it("cancels an owned worker while readiness is pending", async () => {
 		() => ({}),
 		{},
 		{
+			portMode: "offset",
 			verbose: false,
-			skipContainers: true,
 			signal: controller.signal,
 			onAppPhase: (_name, life) => {
 				if (life.pid !== undefined)
@@ -201,19 +203,7 @@ it("hands a non-essential worker that died while being claimed to the supervisor
 	// The supervisor reports its exit although it never sees an `exit` event.
 	const exits: (number | null | undefined)[] = [];
 	const session = new AppSupervision(
-		{
-			jobs: {
-				optional: true,
-				worker: true,
-				checked: false,
-				attached: false,
-				port: undefined,
-				extraPorts: [],
-				graceMs: undefined,
-				stopDescendants: false,
-				startAfter: undefined,
-			},
-		},
+		{ jobs: { ...workerApp, optional: true } },
 		{
 			onPhase: (_name, life) => {
 				if (life.phase === "down") exits.push(life.end?.exit?.code);
@@ -226,7 +216,7 @@ it("hands a non-essential worker that died while being claimed to the supervisor
 		expect(exits).toEqual([3]);
 		expect(session.controller.signal.aborted).toBe(false);
 	} finally {
-		session.dispose();
+		await session.stop();
 	}
 });
 
@@ -254,15 +244,6 @@ it("says a running worker whose identity cannot be read was not claimed, not tha
 	expect(refusal).toContain("could not be inspected");
 	expect(await findWorker(root, "jobs")).toBeUndefined();
 });
-
-const alive = (pid: number) => {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-};
 
 /** `real`, but reporting `spawn` only once it has exited: it died while being claimed. */
 function deadOnArrival(real: ChildProcess): AppChild {
@@ -293,7 +274,7 @@ it("stops what a worker that died while being claimed left running", async () =>
 		{ allowEarlyExit: true },
 	);
 	expect(child.exitCode).toBe(3);
-	expect(alive(await descendant)).toBe(false);
+	expect(isProcessAlive(await descendant)).toBe(false);
 });
 
 it("hands back a non-essential worker that died while its claim was written", async () => {
@@ -359,7 +340,7 @@ it("keeps a claim whose identity cannot be read, and refuses its name", () => {
 it("skips recorded workers whose pid or identity is malformed", async () => {
 	const root = fixture();
 	mkdirSync(join(root, ".buncargo"));
-	const identity = readCurrentProcessIdentity() ?? "";
+	const identity = readProcessIdentity(process.pid) ?? "";
 	const valid = { name: "mail", pid: process.pid, identity };
 	writeFileSync(
 		join(root, ".buncargo", "workers.json"),

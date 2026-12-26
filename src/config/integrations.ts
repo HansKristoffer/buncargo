@@ -1,19 +1,16 @@
 import { getErrorMessage, isDefined, recordFromKeys } from "hanzio";
 import { findMonorepoRoot } from "../core/ports";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	BuncargoIntegration,
 	DevHooks,
 	IntegrationConfig,
-	ServiceConfig,
 } from "../types";
 import { activeProfileName } from "./resolve";
 import { assertNoConfigErrors } from "./validation/context";
 
-type AnyHooks = DevHooks<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
+type AnyHooks = DevHooks<AnyServices, AnyApps>;
 
 /**
  * Marks a config whose integrations have been applied, so applying is
@@ -140,32 +137,25 @@ export function applyProfileIntegrations<T extends object>(
 		>;
 	};
 	const profileName = activeProfileName(input.profiles, options.profile);
-	const profileOverride = profileName
-		? input.profiles?.[profileName]
+	const override = profileName
+		? input.profiles?.[profileName]?.integrations
 		: undefined;
-	if (!profileName || profileOverride?.integrations === undefined) {
-		return applyIntegrations(config, {
-			root: options.root,
-			external: options.external,
-		});
+	if (!profileName || override === undefined) {
+		return applyIntegrations(config, options);
 	}
-	const mergedIntegrations = mergeProfileIntegrations(
+	const integrations = mergeProfileIntegrations(
 		input.integrations,
-		profileOverride.integrations,
+		override,
 		profileName,
 	);
-	return applyIntegrations(
-		{ ...config, integrations: mergedIntegrations },
-		{ root: options.root, external: options.external },
-	);
+	return applyIntegrations({ ...config, integrations }, options);
 }
 
 /**
  * Apply a config's integrations: each `config()` transform in order, then the
  * hooks, setup checks and preflight steps they contribute. Runs before
- * validation, so everything an integration adds is validated like the rest.
- * `root` is the checkout the config belongs to; without it, the one around the
- * working directory.
+ * validation, so what an integration adds is validated like the rest. Without
+ * `root`, the checkout around the working directory.
  */
 export function applyIntegrations<T extends object>(
 	config: T,
@@ -180,7 +170,7 @@ export function applyIntegrations<T extends object>(
 	let resolved = input;
 	const context = {
 		root: options.root ?? findMonorepoRoot(),
-		...(options.external !== undefined ? { external: options.external } : {}),
+		external: options.external,
 	};
 	for (const integration of integrations) {
 		if (!integration.config) continue;
@@ -202,14 +192,12 @@ export function applyIntegrations<T extends object>(
 		...(resolved.preflight ?? []),
 		...integrations.flatMap((integration) => integration.preflight ?? []),
 	];
-	return Object.assign(
-		{
-			...resolved,
-			integrations,
-			...(hooks ? { hooks } : {}),
-			...(setupChecks.length > 0 ? { setupChecks } : {}),
-			...(preflight.length > 0 ? { preflight } : {}),
-		},
-		{ [APPLIED]: true },
-	) as T;
+	return {
+		...resolved,
+		integrations,
+		...(hooks ? { hooks } : {}),
+		...(setupChecks.length > 0 ? { setupChecks } : {}),
+		...(preflight.length > 0 ? { preflight } : {}),
+		[APPLIED]: true,
+	} as T;
 }

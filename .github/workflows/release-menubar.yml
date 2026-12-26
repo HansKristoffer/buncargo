@@ -1,14 +1,6 @@
-# BuncargoBar releases, tagged `bar-v*` so they never mix with the CLI's `v*`.
-#
-# Called by release.yml with the version Release Please just tagged; the
-# dispatch is the escape hatch for rebuilding a release by hand. A pushed tag
-# does not trigger this on its own.
-#
-# `buncargo bar install` and `buncargo bar update` read the assets this
-# publishes, so the names here are a contract: `BuncargoBar-<version>.zip` and a
-# matching `.sha256`. The CLI is the only updater; the app has no checker. Until
-# the zip lands, the CLI skips the asset-less release and keeps offering the
-# previous one.
+# Called by release.yml (docs/releasing.md); the dispatch rebuilds a release by
+# hand. The asset names, `BuncargoBar-<version>.zip` and its `.sha256`, are a
+# contract with `buncargo bar install` and `bar update`.
 name: Release menubar
 
 on:

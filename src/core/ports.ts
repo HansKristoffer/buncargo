@@ -1,11 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import type {
-	AppConfig,
-	ComputedUrls,
-	ResolvedService,
-	ServiceConfig,
-} from "../types";
+import type { ResolvedService } from "../types";
+import { findRootConfigFile } from "./git-remote";
 import { readPackageJson } from "./package-manager";
 import { sha256Hex } from "./sha256";
 
@@ -21,48 +17,18 @@ export function appPorts(app: {
 }
 
 /**
- * Ports keyed by an unknown set of names.
- *
- * `ComputedPorts` is an intersection of mapped types with no index signature,
- * which is what makes `ports.typo` an error, so it cannot flow into helpers that
- * legitimately work over unknown keys. `PortMap` is that untyped shape, and
- * {@link toPortMap} is the only place the conversion happens.
+ * Ports and URLs under an unknown set of names. `ComputedPorts` has no index
+ * signature, which makes `ports.typo` an error and keeps it out of helpers that
+ * work over any key: {@link toPortMap} is the crossing.
  */
 export type PortMap = Record<string, number>;
-
-/** URLs keyed by an unknown set of names. See {@link PortMap}. */
 export type UrlMap = Record<string, string>;
 
-/**
- * Widen a config-keyed port record so key-agnostic helpers can read it.
- *
- * The constraint accepts any record whose values are all numbers, which every
- * `ComputedPorts` instantiation satisfies. The result aliases `ports`, so
- * helpers that mutate the map mutate the caller's record.
- */
+/** The result aliases `ports`: a helper that mutates it mutates the caller's record. */
 export function toPortMap<T extends Record<keyof T, number>>(
 	ports: T,
 ): PortMap {
 	return ports as PortMap;
-}
-
-/** Widen a config-keyed URL record. See {@link toPortMap}. */
-export function toUrlMap<T extends Record<keyof T, string>>(urls: T): UrlMap {
-	return urls as UrlMap;
-}
-
-/**
- * Key a {@link UrlMap} on a config's services and apps.
- *
- * URLs are built by iterating the config at runtime, so the keys are only
- * known to the type system through the config that was passed in. This is the
- * single place that correspondence is asserted.
- */
-export function asComputedUrls<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(urls: UrlMap): ComputedUrls<TServices, TApps> {
-	return urls as ComputedUrls<TServices, TApps>;
 }
 
 /**
@@ -82,13 +48,7 @@ export function findMonorepoRoot(startDir?: string): string {
 	let gitDir: string | undefined;
 	for (;;) {
 		if (readPackageJson(dir)?.workspaces) return dir;
-		if (
-			configDir === undefined &&
-			(existsSync(resolve(dir, "dev.config.ts")) ||
-				existsSync(resolve(dir, "dev.config.js")))
-		) {
-			configDir = dir;
-		}
+		if (configDir === undefined && findRootConfigFile(dir)) configDir = dir;
 		if (
 			pnpmDir === undefined &&
 			existsSync(resolve(dir, "pnpm-workspace.yaml"))
@@ -104,9 +64,7 @@ export function findMonorepoRoot(startDir?: string): string {
 	}
 }
 
-/**
- * Get the worktree name from .git file (if in a worktree).
- */
+/** The name under `.git/worktrees`, or null outside a worktree. */
 export function getWorktreeName(root?: string): string | null {
 	const monorepoRoot = root ?? findMonorepoRoot();
 	const gitPath = resolve(monorepoRoot, ".git");
@@ -124,10 +82,9 @@ export function getWorktreeName(root?: string): string | null {
 /**
  * The Git worktree a root sits below, when the root is not its top level.
  *
- * {@link getWorktreeName} reads only the root's own `.git`, so a config in a
- * subdirectory of a worktree gets no worktree name in its project name. That
- * cannot change without renaming every such checkout's existing stack and
- * volume; this only lets an error say why two checkouts share a name.
+ * Only for an error to say why two checkouts share a name: {@link getWorktreeName}
+ * ignores the enclosing worktree, and cannot start using it without renaming
+ * every such checkout's existing stack and volume.
  */
 export function enclosingWorktreeName(root: string): string | null {
 	if (existsSync(resolve(root, ".git"))) return null;
@@ -145,18 +102,7 @@ export function isWorktree(root?: string): boolean {
 	return getWorktreeName(root) !== null;
 }
 
-function sanitizeProjectSuffix(value: string): string {
-	return value
-		.toLowerCase()
-		.replace(/[^a-z0-9-]/g, "-")
-		.replace(/-+/g, "-")
-		.replace(/^-+|-+$/g, "");
-}
-
-/**
- * Get a sanitized worktree-derived suffix for Docker project isolation.
- * Returns null when not running in a worktree.
- */
+/** The worktree's name made safe for a `projectPrefix`, or null outside a worktree. */
 export function getWorktreeProjectSuffix(root?: string): string | null {
 	const worktreeName = getWorktreeName(root);
 	return worktreeName ? worktreeProjectSuffix(worktreeName) : null;
@@ -164,39 +110,33 @@ export function getWorktreeProjectSuffix(root?: string): string | null {
 
 /** A worktree name as it appears in a project name. */
 export function worktreeProjectSuffix(worktreeName: string): string {
-	return sanitizeProjectSuffix(worktreeName) || "worktree";
+	const segment = directorySegment(worktreeName)
+		.replace(/-+/g, "-")
+		.replace(/^-+|-+$/g, "");
+	return segment || "worktree";
 }
 
-/**
- * Generate Docker project name from prefix and directory.
- */
 export function getProjectName(
 	prefix: string,
 	suffix?: string,
 	root?: string,
 ): string {
-	const baseName = `${prefix}-${directorySegment(root ?? findMonorepoRoot())}`;
+	const baseName = `${prefix}-${directorySegment(basename(root ?? findMonorepoRoot()))}`;
 	return suffix ? `${baseName}-${suffix}` : baseName;
 }
 
-/** The checkout directory as it appears in a project name. */
-function directorySegment(root: string): string {
-	return basename(root)
-		.toLowerCase()
-		.replace(/[^a-z0-9-]/g, "-");
+/** A directory name as it appears in a project name. */
+function directorySegment(name: string): string {
+	return name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
 }
 
 /** The longest project id the Supabase CLI keeps; it cuts anything longer. */
 const EXTERNAL_STACK_NAME_MAX = 40;
 
 /**
- * The project name an integration's stack runs under.
- *
- * The project name itself when it fits, so the stack's containers carry the
- * same Compose project label as ours and their ports read as this run's.
- * Worktree names make it long, and a CLI that silently truncates would label
- * its containers with a name we never compare against, so anything longer is
- * shortened here, the same way for every caller, and keeps a hash of the whole.
+ * The project name an integration's stack runs under: ours when it fits, so its
+ * containers' ports read as this run's. A CLI that silently cuts a longer one
+ * would label its containers with a name we never compare against.
  */
 export function externalStackProjectName(projectName: string): string {
 	if (projectName.length <= EXTERNAL_STACK_NAME_MAX) return projectName;
@@ -232,7 +172,7 @@ function identityProjectName(
 	// directory is normally named after it: only a worktree whose directory
 	// says something else still needs its name added.
 	const nameSuffix =
-		worktreeSuffix && worktreeSuffix !== directorySegment(root)
+		worktreeSuffix && worktreeSuffix !== directorySegment(basename(root))
 			? worktreeSuffix
 			: null;
 	const projectSuffix =
@@ -243,9 +183,6 @@ function identityProjectName(
 	};
 }
 
-/**
- * Compute all identity values used by the dev environment in one place.
- */
 export function computeDevIdentity(options: DevIdentityOptions): DevIdentity {
 	const {
 		projectPrefix,
@@ -386,11 +323,8 @@ function serviceUrls(
 }
 
 /**
- * Compute the localhost/local-IP URLs for all services and apps.
- *
- * Named-host (`https://<name>.<project>.localhost`) rewriting is layered on top
- * by callers via `applyHostPlanToUrls`, so this module stays independent of the
- * hosts subsystem.
+ * The localhost and local-IP URLs of all services and apps, before any
+ * named-host rewrite (`applyHostPlanToUrls`).
  */
 export function computeUrls(
 	services: Readonly<Record<string, ResolvedService>>,
@@ -414,21 +348,16 @@ export function computeUrls(
 		urls[name] = `http://${bound ?? appHost ?? host}:${port}`;
 		// The LAN address, for phones; loopback when nothing else answers.
 		const network = appNetworkAuthority(app.host, localIp);
-		urls[`${name}Local`] = network
-			? `http://${network}:${port}`
-			: `http://${bound ?? host}:${port}`;
+		urls[`${name}Local`] = `http://${network ?? bound}:${port}`;
 	}
 
 	return urls;
 }
 
 /**
- * The loopback subset of {@link computeUrls}, kept for consumers that cannot
- * follow a named-host rewrite.
- *
- * `applyHostPlanToUrls` overwrites the main URL map in place, so a caller that
- * needs the reachable-without-a-CA address has nothing left to read otherwise.
- * The `<app>Local` LAN aliases are dropped: they are a different address.
+ * The loopback subset of {@link computeUrls}, without the `<app>Local` LAN
+ * aliases. `applyHostPlanToUrls` overwrites the main map in place, and a consumer
+ * that does not trust the local CA needs what it overwrote.
  */
 export function computeLoopbackUrls(
 	services: Readonly<Record<string, ResolvedService>>,

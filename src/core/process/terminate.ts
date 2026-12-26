@@ -1,6 +1,5 @@
-import type { EventEmitter } from "node:events";
 import { typedSwitch } from "hanzio";
-import { abortableSleep } from "../deadline";
+import { exponentialBackoff, pollUntil } from "../deadline";
 import {
 	checkProcessIdentityAsync,
 	type ProcessIdentityCheck,
@@ -26,7 +25,6 @@ function groupAlive(pid: number): boolean {
  * id can name an unrelated group, so the answer stays "gone" for good.
  */
 const emptiedGroups = new WeakSet<AppChild | DetachedApp>();
-const groupWatches = new WeakMap<AppChild | DetachedApp, Promise<void>>();
 const GONE_POLL_MS = 250;
 
 /** Whether anything of `child` (its leader, or what is left of its group) still runs. */
@@ -51,26 +49,19 @@ export function ownedProcessAlive(child: AppChild | DetachedApp): boolean {
  * Resolves once nothing of `child` runs any more. A leader often exits while
  * its group lives on (`bun run dev`, `sh -c` wrappers); polling the group
  * sees it empty before an unrelated group can take its id, which
- * {@link ownedProcessAlive} then never mistakes for ours. One unref'd poll
- * per child, however many callers wait on it.
+ * {@link ownedProcessAlive} then never mistakes for ours.
  */
 export function ownedProcessGone(child: AppChild | DetachedApp): Promise<void> {
-	let watch = groupWatches.get(child);
+	return new Promise((resolve) => {
+		if (!ownedProcessAlive(child)) return resolve();
 
-	if (!watch) {
-		watch = new Promise<void>((resolve) => {
-			if (!ownedProcessAlive(child)) return resolve();
-
-			const timer = setInterval(() => {
-				if (ownedProcessAlive(child)) return;
-				clearInterval(timer);
-				resolve();
-			}, GONE_POLL_MS);
-			timer.unref();
-		});
-		groupWatches.set(child, watch);
-	}
-	return watch;
+		const timer = setInterval(() => {
+			if (ownedProcessAlive(child)) return;
+			clearInterval(timer);
+			resolve();
+		}, GONE_POLL_MS);
+		timer.unref();
+	});
 }
 
 /**
@@ -143,47 +134,25 @@ function signalGroup(
 	}
 }
 
-/**
- * Waits until nothing of `child` runs, or `ms` has passed. Wakes on a direct
- * child's `exit` rather than a full poll tick, then polls progressively while
- * other group members outlive the leader (or for an adopted `DetachedApp`).
- */
+/** Waits until nothing of `child` runs, or `ms` has passed. */
 async function waitUntilGone(
 	child: AppChild | DetachedApp,
 	ms: number,
 	descendants?: Descendants,
 ): Promise<void> {
-	const deadline = performance.now() + ms;
-	let delayMs = 4;
 	let recordedAt = performance.now();
+	const isGone = async () => {
+		if (!ownedProcessAlive(child)) return true;
 
-	while (ownedProcessAlive(child)) {
 		// What it starts while stopping is its too.
 		if (descendants && performance.now() - recordedAt >= RECORD_EVERY_MS) {
 			recordedAt = performance.now();
 			await descendants.record().catch(() => {});
 		}
-
-		const remaining = deadline - performance.now();
-		if (remaining <= 0) break;
-
-		const waitMs = Math.min(delayMs, remaining);
-		delayMs = Math.min(25, delayMs * 2);
-
-		if (!(child instanceof DetachedApp) && !exitSeen(child)) {
-			const emitter: EventEmitter = child;
-			const wake = new AbortController();
-			const onExit = () => wake.abort();
-			emitter.once("exit", onExit);
-			try {
-				await abortableSleep(waitMs, wake.signal).catch(() => {});
-			} finally {
-				emitter.off("exit", onExit);
-			}
-		} else {
-			await abortableSleep(waitMs);
-		}
-	}
+		return false;
+	};
+	const intervalMs = exponentialBackoff({ initialMs: 4, maxMs: 25 });
+	await pollUntil(isGone, { timeoutMs: ms, intervalMs });
 }
 
 /** How often a stopping app's processes are recorded again ({@link Descendants}). */
@@ -234,15 +203,11 @@ export const PORT_RELEASE_WAIT_MS = 2000;
 export const DEFAULT_STOP_GRACE_MS = 5000;
 
 /**
- * How long a whole run gets before its `dev` process is killed.
- *
- * That process stops its apps itself, each with its own `stopGraceMs`, so it
- * needs the longest of them on top of its own teardown. Killing it sooner
- * leaves an app that is still saving data with no one to finish stopping it.
+ * How long a whole run gets before its `dev` process, which stops its apps
+ * itself, is killed. Killing it sooner leaves an app that is still saving data
+ * with no one to finish stopping it.
  */
 export function runStopGraceMs(run: Pick<RunEntry, "apps">): number {
-	// After its slowest app's grace, the run may still stop that app's
-	// survivors and wait for its ports before its own teardown.
 	return (
 		DEFAULT_STOP_GRACE_MS +
 		SURVIVOR_STOP_MS +
@@ -265,8 +230,7 @@ export interface TerminateOptions {
  * Only for children spawned detached by this invocation, never reused ports.
  *
  * An adopted app whose identity cannot be read is left alone with a warning:
- * signalling it could hit an unrelated process, and staying silent would let
- * the run report it stopped.
+ * signalling it could hit an unrelated process.
  */
 export async function terminateOwnedProcess(
 	child: AppChild | DetachedApp,
@@ -291,10 +255,9 @@ export async function terminateOwnedProcess(
 }
 
 /**
- * Stop a process group this invocation did not spawn: an app or a run from
- * the registry, a worker another run claimed. The group, not the pid: a dev
- * command is usually a shell that spawns the real server, and the server
- * keeps the port when only the shell is gone.
+ * Stop a process group this invocation did not spawn. The group, not the pid:
+ * a dev command is usually a shell, and the server it spawned keeps the port
+ * when only the shell is gone.
  *
  * Returns false, signalling nothing, when `pid` is no longer the process
  * `identity` names (it exited, or the pid was reused). Throws

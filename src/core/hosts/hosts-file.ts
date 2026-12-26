@@ -17,12 +17,8 @@ export function buildHostsBlock(hostnames: string[]): string {
 
 /**
  * Where the managed block is: the first end marker, and the start marker
- * closest before it.
- *
- * A start whose end was lost (a hand edit, a torn write) is not part of any
- * block. Pairing the first start with the first end instead would reach from
- * that orphan to the end of the block appended after it, deleting every line
- * the user had between the two.
+ * closest before it. Pairing the first start instead would let one whose end
+ * was lost delete every user line up to the next block's end.
  */
 function findManagedBlock(
 	contents: string,
@@ -71,30 +67,13 @@ export function applyHostsBlock(contents: string, hostnames: string[]): string {
 	return `${parts.join("\n\n")}\n`;
 }
 
-/** Mode to fall back to when the current file cannot be stat'd. */
-const HOSTS_FILE_MODE = 0o644;
-
 /**
- * Replace the hosts file through a temp file and a rename.
- *
- * `writeFileSync` truncates in place, and every name resolution on the machine
- * reads this file, including the `localhost` entry the system itself depends
- * on. A resolver landing inside that window sees a truncated file and fails to
- * resolve names that are plainly there. A rename within `/etc` is atomic, so a
- * reader sees either the old file or the new one.
- *
- * Falls back to a direct write when the rename cannot be done (a hosts file
- * that is a symlink onto another filesystem, say): a torn write is bad, but
- * never updating the file at all takes every named URL down.
+ * Replace the hosts file by a rename: every name resolution on the machine
+ * reads it, and must never see it truncated. A bind-mounted `/etc/hosts` (a
+ * container's) refuses the rename with EBUSY, hence the direct write.
  */
 function writeHostsFileAtomically(filePath: string, contents: string): void {
-	const mode = (() => {
-		try {
-			return statSync(filePath).mode & 0o777;
-		} catch {
-			return HOSTS_FILE_MODE;
-		}
-	})();
+	const mode = statSync(filePath).mode & 0o777;
 
 	try {
 		writeFileAtomicSync(filePath, contents, { mode });
@@ -126,11 +105,8 @@ function isPermissionError(error: unknown): boolean {
 }
 
 /**
- * Remove the managed block, through `sudo` when this user cannot write it.
- *
- * The root daemon wrote the block, and `hosts uninstall` has stopped it by
- * the time it gets here, so a plain user write fails with EACCES. Swallowing
- * that would leave every hostname pointing at a proxy that no longer exists.
+ * Remove the managed block, through `sudo` when this user cannot write it: the
+ * root daemon wrote it, and left behind it points at a proxy that is gone.
  */
 export function cleanHostsFileAsRoot(
 	runner: Pick<PrivilegedRunner, "writeFile">,

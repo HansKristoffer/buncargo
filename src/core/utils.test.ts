@@ -1,11 +1,8 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { defineDevConfig } from "../config/define-config";
-import { applyIntegrations } from "../config/integrations";
-import { resolveApps, resolveServices } from "../config/resolve";
 import { service } from "../docker-compose/services";
 import { createDevEnvironment } from "../environment";
-import type { AppConfig, HostsOptionsLike, ServiceConfig } from "../types";
-import { planNamedHosts } from "./hosts/plan";
+import type { AnyDevConfig, DevConfig } from "../types";
 import {
 	pidRouteOwners,
 	routesFromPlan,
@@ -13,10 +10,11 @@ import {
 } from "./hosts/registry";
 import { activateTailscaleServe } from "./hosts/tailscale-serve";
 import { getOffsetClaimsPath } from "./offset-claims";
-import { computeDevIdentity, findMonorepoRoot } from "./ports";
+import { findMonorepoRoot } from "./ports";
 import * as registryFile from "./registry-file";
 import { adoptLiveCaptures } from "./run-publish";
-import { buildRunEntry, publishRun, readLiveRuns } from "./run-registry";
+import { publishRun, readLiveRuns } from "./run-registry";
+import { ownRunEntry } from "./run-registry.testing";
 import { NOT_CI, useEnv, useTempHome, withEnv } from "./test-env.testing";
 import { getEnvVar } from "./utils";
 
@@ -28,16 +26,15 @@ useTempHome();
  * what `getEnvVar` reads as the named URLs being live.
  */
 async function withServingRun(
-	config: HostsTestConfig,
+	config: AnyDevConfig,
 	check: () => void,
 	/** Only these plan entries' routes, by name; all of them when absent. */
 	only?: string[],
 ): Promise<void> {
+	const plan = createDevEnvironment(config as DevConfig).hosts?.plan ?? [];
 	await upsertHostRoutes(
 		routesFromPlan(
-			planFor(config).filter(
-				(entry) => only === undefined || only.includes(entry.name),
-			),
+			plan.filter((entry) => only === undefined || only.includes(entry.name)),
 			{ root: findMonorepoRoot(), pid: process.pid },
 		),
 		{ owners: pidRouteOwners },
@@ -45,44 +42,16 @@ async function withServingRun(
 	withEnv(NOT_CI, check);
 }
 
-/** The plan a run of this checkout serves, from the ports `getEnvVar` reports. */
-interface HostsTestConfig {
-	projectPrefix: string;
-	services: Record<string, ServiceConfig>;
-	apps?: Record<string, AppConfig>;
-	options?: {
-		hosts?: boolean | HostsOptionsLike;
-		primaryApp?: string;
-		worktreeIsolation?: boolean;
-	};
-}
+const api = { port: 3000, devCommand: "bun run api" };
+const web = { port: 5173, devCommand: "bun run web" };
 
-function planFor(config: HostsTestConfig) {
-	const root = findMonorepoRoot();
-	const applied = applyIntegrations(config, { root });
-	const identity = computeDevIdentity({
-		projectPrefix: applied.projectPrefix,
-		root,
-		worktreeIsolation: applied.options?.worktreeIsolation,
-	});
-	const apps = (applied.apps ?? {}) as Record<string, AppConfig>;
-	const ports = Object.fromEntries(
-		Object.keys(apps).map((name) => [
-			name,
-			Number(getEnvVar(config as never, `${name.toUpperCase()}_PORT` as never)),
-		]),
-	);
-	return planNamedHosts({
-		projectPrefix: applied.projectPrefix,
-		worktreeSuffix: identity.worktreeSuffix,
-		root,
-		apps: resolveApps(apps),
-		services: resolveServices(applied.services),
-		ports,
-		hosts: applied.options?.hosts || true,
-		primaryApp: applied.options?.primaryApp,
-	});
-}
+/** The parts of a config with named hosts on that a test spreads its own over. */
+const serpier = {
+	projectPrefix: "serpier",
+	services: {},
+	apps: { api },
+	options: { hosts: true },
+};
 
 describe("getEnvVar", () => {
 	useEnv({ BUNCARGO_HOSTS: undefined, BUNCARGO_URL_HOST: undefined });
@@ -106,6 +75,7 @@ describe("getEnvVar", () => {
 				api: {
 					port: 3000,
 					devCommand: "bun run api",
+					expose: true,
 				},
 				web: {
 					port: 5173,
@@ -115,9 +85,13 @@ describe("getEnvVar", () => {
 					}),
 				},
 			},
+			env: (ports) => ({ VITE_PORT: ports.web }),
 		});
 
 		const webPort = getEnvVar(config, "WEB_PORT");
+		expect<string | number | undefined>(getEnvVar(config, "VITE_PORT")).toBe(
+			webPort,
+		);
 		expect(typeof webPort).toBe("number");
 		expect(webPort).toBeGreaterThanOrEqual(5173);
 		expect(getEnvVar(config, "DATABASE_URL")).toMatch(
@@ -126,18 +100,18 @@ describe("getEnvVar", () => {
 		expect(getEnvVar(config, "NATS_URL")).toMatch(/^http:\/\/localhost:\d+$/);
 		expect(getEnvVar(config, "API_URL")).toMatch(/^http:\/\/localhost:\d+$/);
 		expect(getEnvVar(config, "WEBLOCAL_URL")).toMatch(/^http:\/\//);
+		// No tunnel is open and named hosts are off.
+		expect(getEnvVar(config, "API_PUBLIC_URL")).toBeUndefined();
+		expect(getEnvVar(config, "NODE_EXTRA_CA_CERTS")).toBeUndefined();
+		expect(
+			getEnvVar(config, "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"),
+		).toBeUndefined();
 	});
 
 	it("emits named HTTPS URLs when hosts are enabled", async () => {
 		const config = defineDevConfig({
-			projectPrefix: "serpier",
-			services: {
-				postgres: service.postgres({ database: "typed" }),
-			},
-			apps: {
-				api: { port: 3000, devCommand: "bun run api" },
-			},
-			options: { hosts: true },
+			...serpier,
+			services: { postgres: service.postgres({ database: "typed" }) },
 		});
 		await withServingRun(config, () => {
 			expect(getEnvVar(config, "API_URL")).toMatch(
@@ -154,18 +128,9 @@ describe("getEnvVar", () => {
 		});
 	});
 
-	// A takeover that ended took one app's route with it, and every other app
-	// of the run, still on its named URL, read localhost from its own config.
+	// A takeover that ends takes one app's route with it.
 	it("names each app whose route is live, whatever the others' are", async () => {
-		const config = defineDevConfig({
-			projectPrefix: "serpier",
-			services: {},
-			apps: {
-				api: { port: 3000, devCommand: "bun run api" },
-				web: { port: 5173, devCommand: "bun run web" },
-			},
-			options: { hosts: true },
-		});
+		const config = defineDevConfig({ ...serpier, apps: { api, web } });
 		await withServingRun(config, () => {
 			expect(getEnvVar(config, "WEB_URL")).toMatch(
 				/^https:\/\/(?:[a-z0-9-]+\.)?web\.serpier\.localhost$/,
@@ -174,28 +139,16 @@ describe("getEnvVar", () => {
 		}, ["web"]);
 	});
 
-	// The plan alone handed a vite.config an https URL while the run was on
-	// localhost:port, or with no run at all; `env` said localhost meanwhile.
 	it("keeps localhost URLs while no run of the checkout serves its named hosts", () => {
-		const config = defineDevConfig({
-			projectPrefix: "serpier",
-			services: {},
-			apps: { api: { port: 3000, devCommand: "bun run api" } },
-			options: { hosts: true },
-		});
-		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toMatch(
-			/^http:\/\/localhost:\d+$/,
-		);
+		expect(
+			withEnv(NOT_CI, () => getEnvVar(defineDevConfig(serpier), "API_URL")),
+		).toMatch(/^http:\/\/localhost:\d+$/);
 	});
 
 	it("gives the primary app the bare hostname a run serves it on", async () => {
 		const config = defineDevConfig({
-			projectPrefix: "serpier",
-			services: {},
-			apps: {
-				api: { port: 3000, devCommand: "bun run api" },
-				web: { port: 5173, devCommand: "bun run web" },
-			},
+			...serpier,
+			apps: { api, web },
 			options: { hosts: true, primaryApp: "web" },
 		});
 		await withServingRun(config, () => {
@@ -211,13 +164,8 @@ describe("getEnvVar", () => {
 
 	it("sees what the config's integrations add, like a run does", async () => {
 		const config = defineDevConfig({
-			projectPrefix: "serpier",
-			services: {},
-			apps: {
-				api: { port: 3000, devCommand: "bun run api" },
-				web: { port: 5173, devCommand: "bun run web" },
-			},
-			options: { hosts: true },
+			...serpier,
+			apps: { api, web },
 			// Shopify's sets its frontend as the primary app this way.
 			integrations: [
 				{
@@ -236,10 +184,7 @@ describe("getEnvVar", () => {
 
 	it("reads live loopback routes even in a Tailscale shell and scopes local policy to one profile", async () => {
 		const config = defineDevConfig({
-			projectPrefix: "serpier",
-			services: {},
-			apps: { api: { port: 3000, devCommand: "bun run api" } },
-			options: { hosts: true },
+			...serpier,
 			profiles: { login: { requireLocalHttps: true } },
 		});
 		process.env.BUNCARGO_HOSTS = "tailscale";
@@ -264,31 +209,18 @@ describe("getEnvVar", () => {
 		);
 	});
 
-	it("keeps localhost URLs when BUNCARGO_HOSTS=0", () => {
-		process.env.BUNCARGO_HOSTS = "0";
-		withEnv(NOT_CI, () => {
-			const config = defineDevConfig({
-				projectPrefix: "serpier",
-				services: {
-					postgres: service.postgres({ database: "typed" }),
-				},
-				apps: {
-					api: { port: 3000, devCommand: "bun run api" },
-				},
-				options: { hosts: true },
-			});
+	it("keeps localhost URLs under BUNCARGO_HOSTS=0, though a run serves named ones", async () => {
+		const config = defineDevConfig(serpier);
+		await withServingRun(config, () => {
+			expect(getEnvVar(config, "API_URL")).toMatch(/^https:/);
+			process.env.BUNCARGO_HOSTS = "0";
 			expect(getEnvVar(config, "API_URL")).toMatch(/^http:\/\/localhost:\d+$/);
 		});
 	});
 
 	it("emits the Tailscale URL a live run of the checkout serves, and the plain one before", async () => {
 		process.env.BUNCARGO_HOSTS = "tailscale";
-		const config = defineDevConfig({
-			projectPrefix: "serpier",
-			services: {},
-			apps: { api: { port: 3000, devCommand: "bun run api" } },
-			options: { hosts: true },
-		});
+		const config = defineDevConfig(serpier);
 		const port = Number(withEnv(NOT_CI, () => getEnvVar(config, "API_PORT")));
 		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toBe(
 			`http://localhost:${port}`,
@@ -361,17 +293,14 @@ describe("getEnvVar against the run", () => {
 		}),
 	});
 
-	// A config.env callback reading captures or the workspace id answered
-	// one thing inside an app's vite.config.ts and another in the run.
 	it("answers captured env and the workspace id as the run gives them", async () => {
 		const root = findMonorepoRoot();
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: "parity",
 				projectPrefix: "parity",
 				projectName: "parity",
 				root,
-				isWorktree: false,
 			}),
 			captures: { tunnelUrl: "https://tunnel.example" },
 		});
@@ -392,8 +321,6 @@ describe("getEnvVar against the run", () => {
 		expect(read("TUNNEL_CALLBACK")).toBe("https://tunnel.example/callback");
 	});
 
-	// A vite.config.ts asking for three names read offsets.json, env files and
-	// routes three times.
 	it("reads the port claims once for several names", () => {
 		const claims = getOffsetClaimsPath();
 		const reads = spyOn(registryFile, "readJsonDocumentSync");

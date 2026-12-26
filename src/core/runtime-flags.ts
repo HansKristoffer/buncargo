@@ -3,11 +3,8 @@ import { delimiter, join } from "node:path";
 import { CONNECT_ORIGIN } from "./connect/origin";
 
 /**
- * Every environment variable buncargo reads, in one place.
- *
- * Each getter takes the environment explicitly (defaulting to `process.env`) so
- * behavior is testable without mutating the real process, and so nothing is
- * captured at import time - a flag set by the CLI before a call still applies.
+ * Every environment variable buncargo reads, in one place. Nothing is captured
+ * at import time: a flag the CLI sets before a call still applies.
  */
 
 function readTrimmed(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -40,10 +37,7 @@ function readBinaryOverride(
 	return override;
 }
 
-/**
- * Getters for the plain variables, one line each below. Like every getter here
- * they read the environment when called.
- */
+/** Getters for the plain variables, one line each below. */
 const text =
 	(name: string) =>
 	(env: NodeJS.ProcessEnv = process.env) =>
@@ -83,26 +77,15 @@ export const CI_ENV_VARS = [
 	"JENKINS_URL",
 ] as const;
 
-/** What each of {@link CI_ENV_VARS} says when it means CI: Jenkins sets a URL. */
-const CI_SIGNALS: Record<
-	(typeof CI_ENV_VARS)[number],
-	(value: string | undefined) => boolean
-> = {
-	CI: (value) => value === "true" || value === "1",
-	GITHUB_ACTIONS: (value) => value === "true",
-	GITLAB_CI: (value) => value === "true",
-	CIRCLECI: (value) => value === "true",
-	JENKINS_URL: (value) => value !== undefined,
-};
-
 /**
- * Detect a CI environment.
- *
- * This is the single definition; named hosts, Docker auto-start, and server
- * readiness timeouts all key off it, so they cannot disagree per provider.
+ * Detect a CI environment: the single definition, so named hosts, Docker
+ * auto-start and readiness timeouts cannot disagree per provider. Jenkins sets a URL.
  */
 export function isCI(env: NodeJS.ProcessEnv = process.env): boolean {
-	return CI_ENV_VARS.some((name) => CI_SIGNALS[name](env[name]));
+	return (
+		env.JENKINS_URL !== undefined ||
+		CI_ENV_VARS.some((name) => env[name] === "true" || env[name] === "1")
+	);
 }
 
 /**
@@ -122,12 +105,7 @@ export const nextStockModeEnabled = is("BUNCARGO_NEXT_STOCK", "1");
  * (e.g. `kanpla-buncargo`), defaulting to `"buncargo"`.
  */
 export function cliName(env: NodeJS.ProcessEnv = process.env): string {
-	const raw = readTrimmed(env, "BUNCARGO_CLI_NAME");
-	if (!raw) return "buncargo";
-	const hasControl = [...raw].some(
-		(c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127,
-	);
-	return hasControl ? "buncargo" : raw;
+	return readTrimmed(env, "BUNCARGO_CLI_NAME") ?? "buncargo";
 }
 
 const CLI_SUBCOMMANDS =
@@ -143,11 +121,8 @@ const BUNCARGO_RUNS_RE = /(?<![/.@-])\bbuncargo(?=\s+runs(?:\s+--|\s*`|$))/g;
  * when a wrapper CLI is configured; leaves repo URLs, `.buncargo/` paths, and
  * package imports untouched.
  */
-export function interpolateCliName(
-	text: string,
-	env: NodeJS.ProcessEnv = process.env,
-): string {
-	const bin = cliName(env);
+export function interpolateCliName(text: string): string {
+	const bin = cliName();
 	if (bin === "buncargo") return text;
 	return text
 		.replace(/\bbunx buncargo\b/g, bin)
@@ -199,16 +174,15 @@ export function portModeOverride(
  */
 export function effectivePortMode(
 	configured?: "offset" | "slab",
-	env: NodeJS.ProcessEnv = process.env,
 ): "offset" | "slab" {
-	if (portOffsetOverride(env) !== undefined) return "offset";
-	return portModeOverride(env) ?? configured ?? "offset";
+	if (portOffsetOverride() !== undefined) return "offset";
+	return portModeOverride() ?? configured ?? "offset";
 }
 
 /** `BUNCARGO_TIMING=1` - print a per-phase breakdown of `dev` startup. */
-export function isTimingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-	return env.BUNCARGO_TIMING === "1" || env.BUNCARGO_TIMING === "true";
-}
+export const isTimingEnabled = (
+	env: NodeJS.ProcessEnv = process.env,
+): boolean => env.BUNCARGO_TIMING === "1" || env.BUNCARGO_TIMING === "true";
 
 /**
  * `BUNCARGO_DETACHED` - set by `dev --detach` on the run it starts in the
@@ -219,11 +193,9 @@ export type DetachedRunMode = "idle-limit" | "keep";
 
 export const DETACHED_ENV = "BUNCARGO_DETACHED";
 
-export function detachedRunMode(
-	env: NodeJS.ProcessEnv = process.env,
-): DetachedRunMode | undefined {
-	if (env[DETACHED_ENV] === "1") return "idle-limit";
-	if (env[DETACHED_ENV] === "keep") return "keep";
+export function detachedRunMode(): DetachedRunMode | undefined {
+	if (process.env[DETACHED_ENV] === "1") return "idle-limit";
+	if (process.env[DETACHED_ENV] === "keep") return "keep";
 	return undefined;
 }
 
@@ -323,11 +295,7 @@ export const urlHostOverride = text("BUNCARGO_URL_HOST");
  * `BUNCARGO_APP_NAME` - the app key in `dev.config.ts` buncargo started this
  * process as.
  */
-export function appNameFromEnv(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return env.BUNCARGO_APP_NAME;
-}
+export const appNameFromEnv = text("BUNCARGO_APP_NAME");
 
 /**
  * `BUNCARGO_TAILNET_DIRECTORY=0` - do not list this machine's runs to
@@ -342,10 +310,8 @@ export const tailnetDirectoryEnabled = isNot("BUNCARGO_TAILNET_DIRECTORY", "0");
  * The test preload points it at an empty folder of the run's, so a test's
  * `gc` never removes a real checkout's and its folders go with the run.
  */
-export function tempParentsOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string[] | undefined {
-	const raw = readTrimmed(env, "BUNCARGO_TEMP_PARENTS");
+export function tempParentsOverride(): string[] | undefined {
+	const raw = readTrimmed(process.env, "BUNCARGO_TEMP_PARENTS");
 	return raw ? raw.split(delimiter).filter(Boolean) : undefined;
 }
 
@@ -493,7 +459,7 @@ export const quickTunnelUrlTimeoutMs = integer(
  * Must be a positive integer when set.
  */
 export function typecheckConcurrencyOverride(
-	env: NodeJS.ProcessEnv = process.env,
+	env: NodeJS.ProcessEnv,
 ): number | undefined {
 	const raw = readTrimmed(env, "BUNCARGO_TYPECHECK_CONCURRENCY");
 	if (raw === undefined) return undefined;
@@ -518,11 +484,8 @@ export const checkSlotCount = integer("BUNCARGO_CHECK_SLOTS", 3);
  * warm-ups never contend with `tsc` or test check slots. Falls back to
  * `BUNCARGO_CHECK_SLOTS` (default 3); 0 turns the cap off.
  */
-export function warmSlotCount(env: NodeJS.ProcessEnv = process.env): number {
-	if (readTrimmed(env, "BUNCARGO_WARM_SLOTS") !== undefined) {
-		return readInt(env, "BUNCARGO_WARM_SLOTS", 3);
-	}
-	return checkSlotCount(env);
+export function warmSlotCount(env: NodeJS.ProcessEnv): number {
+	return readInt(env, "BUNCARGO_WARM_SLOTS", checkSlotCount(env));
 }
 
 /**
@@ -557,10 +520,8 @@ export function connectTokens(env: NodeJS.ProcessEnv = process.env): string[] {
 	return tokens;
 }
 
-export function connectName(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	const name = env.BUNCARGO_CONNECT_NAME?.trim();
+export function connectName(): string | undefined {
+	const name = readTrimmed(process.env, "BUNCARGO_CONNECT_NAME");
 	if (!name) return undefined;
 
 	const hasControlCharacter = [...name].some(
@@ -575,8 +536,8 @@ export function connectName(
 	return name;
 }
 
-export function connectOrigin(env: NodeJS.ProcessEnv = process.env): string {
-	const url = new URL(env.BUNCARGO_CONNECT_URL ?? CONNECT_ORIGIN);
+export function connectOrigin(): string {
+	const url = new URL(process.env.BUNCARGO_CONNECT_URL ?? CONNECT_ORIGIN);
 
 	const isLoopbackHttp =
 		url.protocol === "http:" &&

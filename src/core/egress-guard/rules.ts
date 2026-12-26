@@ -1,9 +1,4 @@
-/**
- * Pure policy decisions for the built-in local egress guard proxy.
- *
- * Single concern owner for allowlist matching, `NO_PROXY` construction, proxy
- * environment variables, and `NODE_USE_ENV_PROXY` version checks.
- */
+/** Pure policy decisions for the built-in local egress guard proxy. */
 
 import type {
 	EgressGuardOption,
@@ -41,61 +36,22 @@ export function resolveEgressGuard(
 }
 
 /**
- * The hosts `allowHostsOf` lets through for one process: the hostname of each
- * named key's URL in that process's final environment (secrets included).
- * `unresolved` names the keys that are unset or hold no URL with a host, so
- * the run can say why their host stays blocked.
+ * Keys of a client whose own connections the guard's proxy variables never
+ * reach. Only names that mean a remote service, not a URL that may be a local
+ * container's.
  */
-export function allowedHostsOf(
-	keys: readonly string[],
-	env: Readonly<Record<string, string | undefined>>,
-): { hosts: string[]; unresolved: string[] } {
-	const hosts = new Set<string>();
-	const unresolved: string[] = [];
-	for (const key of keys) {
-		const host = urlHostname(env[key]);
-		if (host) hosts.add(host);
-		else unresolved.push(key);
-	}
-	return { hosts: [...hosts], unresolved };
-}
+const UNPROXIED_ELASTIC_KEYS = ["ELASTIC_CLOUD_ID", "ELASTICSEARCH_CLOUD_ID"];
 
-/**
- * Keys of clients that open their own connections, which the guard's proxy
- * variables never reach: `@elastic/transport` builds an undici `Pool` of
- * its own, so it reaches production data straight through the guard. Only
- * names that mean a remote service (a cloud id, not a URL that may be a local
- * container's).
- */
-const UNPROXIED_CLIENT_KEYS: ReadonlyArray<{
-	readonly keys: readonly string[];
-	readonly client: string;
-}> = [
-	{
-		keys: ["ELASTIC_CLOUD_ID", "ELASTICSEARCH_CLOUD_ID"],
-		client: "Elastic Cloud's client (@elastic/transport, its own undici Pool)",
-	},
-];
-
-/**
- * What one run says about its guarded processes' final environments:
- *
- * - `allowHostsOf`: each process's hosts, and one warning per key none of
- *   them resolved. A key only one app holds (say, an Unleash URL) is no
- *   problem for the apps without it.
- * - Keys of a client the guard cannot see ({@link UNPROXIED_CLIENT_KEYS}):
- *   one warning per key, as it comes.
- */
+/** What one run says about its guarded processes' final environments. */
 export interface GuardedEnvLedger {
-	/** The hosts `process`'s final `env` lets through. */
+	/** The `allowHostsOf` hosts `process`'s final `env` (secrets included) lets through. */
 	learn(
 		process: string,
 		env: Readonly<Record<string, string | undefined>>,
 	): string[];
 	/**
 	 * Startup is done: warn for each `allowHostsOf` key no process so far
-	 * resolved. From now on a process that leaves a key unresolved nobody
-	 * resolved is warned about as it comes.
+	 * resolved. Not before: a key only one app holds is no problem for the rest.
 	 */
 	settle(): void;
 }
@@ -106,7 +62,7 @@ export function createGuardedEnvLedger(
 ): GuardedEnvLedger {
 	const resolved = new Set<string>();
 	// The processes that left each key unresolved, in the order they came.
-	const missingIn = new Map<string, string[]>();
+	const missingIn = new Map<string, Set<string>>();
 	const warned = new Set<string>();
 	let settled = false;
 
@@ -115,38 +71,33 @@ export function createGuardedEnvLedger(
 			if (resolved.has(key) || warned.has(key)) continue;
 			warned.add(key);
 			say(
-				`egressGuard.allowHostsOf: no guarded process has a URL in ${key} (${processes.join(", ")}), so no host is let through for it. Add ${key} to the secrets or env of the app or task that calls that host.`,
+				`egressGuard.allowHostsOf: no guarded process has a URL in ${key} (${[...processes].join(", ")}), so no host is let through for it. Add ${key} to the secrets or env of the app or task that calls that host.`,
 			);
 		}
 	};
 
 	const unproxiedSaid = new Set<string>();
-	const warnUnproxied = (
-		process: string,
-		env: Readonly<Record<string, string | undefined>>,
-	) => {
-		for (const { keys: clientKeys, client } of UNPROXIED_CLIENT_KEYS) {
-			for (const key of clientKeys) {
-				if (!env[key] || unproxiedSaid.has(key)) continue;
-				unproxiedSaid.add(key);
-				say(
-					`egressGuard: ${process} has ${key}, the key of ${client}. That client opens its own connections, which the guard never sees: keep the key out of guarded runs (an Infisical scope's exclude).`,
-				);
-			}
-		}
-	};
 
 	return {
 		learn(process, env) {
-			warnUnproxied(process, env);
-			const { hosts, unresolved } = allowedHostsOf(keys, env);
-			for (const key of keys) {
-				if (!unresolved.includes(key)) resolved.add(key);
+			for (const key of UNPROXIED_ELASTIC_KEYS) {
+				if (!env[key] || unproxiedSaid.has(key)) continue;
+				unproxiedSaid.add(key);
+				say(
+					`egressGuard: ${process} has ${key}, the key of Elastic Cloud's client (@elastic/transport, its own undici Pool). That client opens its own connections, which the guard never sees: keep the key out of guarded runs (an Infisical scope's exclude).`,
+				);
 			}
-			for (const key of unresolved) {
-				const processes = missingIn.get(key) ?? [];
-				if (!processes.includes(process)) processes.push(process);
-				missingIn.set(key, processes);
+
+			const hosts: string[] = [];
+			for (const key of keys) {
+				const host = urlHostname(env[key]);
+				if (host) {
+					hosts.push(host);
+					resolved.add(key);
+				} else {
+					const processes = missingIn.get(key) ?? new Set();
+					missingIn.set(key, processes.add(process));
+				}
 			}
 			if (settled) warnUnresolved();
 			return hosts;
@@ -214,8 +165,7 @@ export function isLoopbackHost(rawHost: string): boolean {
 }
 
 /** Whether `host` targets loopback or an RFC1918 / link-local / ULA private IP. */
-function isPrivateOrLoopbackHost(rawHost: string): boolean {
-	const host = normalizeHost(rawHost);
+function isPrivateOrLoopbackHost(host: string): boolean {
 	if (isLoopbackHost(host) || isPrivateIpv4(host)) return true;
 	// Require `:` so domain names starting with `fc`/`fd` (e.g. `fcm.googleapis.com`)
 	// are never mistaken for IPv6 ULA literals.
@@ -230,14 +180,9 @@ interface CompiledAllowRule {
 }
 
 /**
- * Pre-parse `allow` entries once into the check the egress proxy runs per
- * request: whether an outbound target is permitted. Private and loopback
- * hosts always are.
- *
- * Entries in `allow` support:
- * - exact hostnames (`"app.unleash-hosted.com"`)
- * - exact `host:port` (`"api.example.com:443"`)
- * - leading wildcard subdomains (`"*.unleash-hosted.com"`, `"*.example.com:443"`)
+ * Pre-parse `allow` entries (`host`, `host:port`, `*.host`, `*.host:port`)
+ * into the check the egress proxy runs per request. Private and loopback
+ * hosts are always permitted.
  */
 export function compileAllowRules(
 	allow: readonly string[],
@@ -261,15 +206,9 @@ export function compileAllowRules(
 			rulePort = Number.parseInt(trimmed.slice(lastColon + 1), 10);
 		}
 
-		if (ruleHostPart.startsWith("*.")) {
-			const bare = normalizeHost(ruleHostPart.slice(2));
-			if (!bare) continue;
-			rules.push({ host: bare, wildcard: true, port: rulePort });
-			continue;
-		}
-
-		const host = normalizeHost(ruleHostPart);
-		if (host) rules.push({ host, wildcard: false, port: rulePort });
+		const wildcard = ruleHostPart.startsWith("*.");
+		const host = normalizeHost(wildcard ? ruleHostPart.slice(2) : ruleHostPart);
+		if (host) rules.push({ host, wildcard, port: rulePort });
 	}
 
 	return (rawHost, port) => {
@@ -277,16 +216,11 @@ export function compileAllowRules(
 		if (!host) return false;
 		if (isPrivateOrLoopbackHost(host)) return true;
 
-		for (const rule of rules) {
-			if (rule.port !== undefined && port !== rule.port) continue;
-			if (rule.wildcard) {
-				if (host === rule.host || host.endsWith(`.${rule.host}`)) return true;
-			} else if (host === rule.host) {
-				return true;
-			}
-		}
-
-		return false;
+		return rules.some((rule) => {
+			if (rule.port !== undefined && port !== rule.port) return false;
+			if (host === rule.host) return true;
+			return rule.wildcard && host.endsWith(`.${rule.host}`);
+		});
 	};
 }
 
@@ -307,27 +241,10 @@ export function buildNoProxyList(extra: readonly string[]): string {
 	return [...entries].join(",");
 }
 
-/** Every variable {@link egressGuardEnv} sets, for a process opting out of an app's guard. */
-export const EGRESS_GUARD_ENV_KEYS = [
-	"HTTP_PROXY",
-	"HTTPS_PROXY",
-	"http_proxy",
-	"https_proxy",
-	"grpc_proxy",
-	"NO_PROXY",
-	"no_proxy",
-	"NODE_USE_ENV_PROXY",
-	"npm_config_update_notifier",
-	"NO_UPDATE_NOTIFIER",
-] as const;
-
 /**
  * What a guarded process gets: the proxy variables, and the off switches of
- * update checks the guard would only block and log on every start:
- * `npm_config_update_notifier=false` for a package manager's (`npm run`,
- * `pnpm exec`), `NO_UPDATE_NOTIFIER=1` for the `update-notifier` a CLI
- * bundles (the Firebase CLI's). That one records only a check that got an
- * answer, so behind the guard it asks again on every start.
+ * update checks. `update-notifier` records only a check that got an answer, so
+ * behind the guard it would ask, and be logged, on every start.
  */
 export function egressGuardEnv(
 	proxyUrl: string,
@@ -346,6 +263,9 @@ export function egressGuardEnv(
 		NO_UPDATE_NOTIFIER: "1",
 	};
 }
+
+/** Every variable {@link egressGuardEnv} sets, for a process opting out of an app's guard. */
+export const EGRESS_GUARD_ENV_KEYS = Object.keys(egressGuardEnv("", ""));
 
 /** Whether `appName` receives egress-guard proxy env vars. */
 export function guardsApp(
@@ -370,28 +290,11 @@ export function guardsTask(
 }
 
 /**
- * Whether Node.js `version` has a feature every major from `since` on has, and
- * earlier ones only from the minor `backports` gives for them.
- */
-function nodeHas(
-	version: string,
-	since: number,
-	backports: Readonly<Partial<Record<number, number>>>,
-): boolean {
-	const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
-	if (!match) return false;
-
-	const major = Number(match[1]);
-	const firstMinor = backports[major] ?? Number.POSITIVE_INFINITY;
-	return major >= since || Number(match[2]) >= firstMinor;
-}
-
-/**
  * Whether a Node.js version natively honors `NODE_USE_ENV_PROXY=1` in both
  * `http`/`https` and `fetch` (22.21+, 24.5+, 25+).
  */
 export function supportsNodeEnvProxy(version: string): boolean {
-	return nodeHas(version, 25, { 22: 21, 24: 5 });
+	return Bun.semver.satisfies(version, "^22.21.0 || ^24.5.0 || >=25.0.0");
 }
 
 /** Turns off the `UNDICI-EHPA` warning `NODE_USE_ENV_PROXY` makes Node print in each process. */
@@ -402,7 +305,7 @@ export const ENV_PROXY_WARNING_OFF = "--disable-warning=UNDICI-EHPA";
  * (20.11+, 21.3+, 22+): an older one refuses to start on a flag it does not know.
  */
 export function supportsDisableWarning(version: string): boolean {
-	return nodeHas(version, 22, { 20: 11, 21: 3 });
+	return Bun.semver.satisfies(version, "^20.11.0 || >=21.3.0");
 }
 
 /**
@@ -421,17 +324,9 @@ export function withEnvProxyWarningOff(
 
 /**
  * Calls every start makes that the guard blocks and that cost nothing when
- * blocked, by host: what they are. A tool asks, gets a 403 and moves on.
- *
- * Two of them are hosts something else may need, so their line names what
- * that would take. `registry.npmjs.org`: Next checks for a newer version on
- * every `next dev` start and has no off switch (a package manager's update
- * check has one, {@link egressGuardEnv}), and an `npx` download goes there
- * too. `oauth2.googleapis.com`: Google's auth library refreshes gcloud's
- * application default credentials, which it finds in
- * `$HOME/.config/gcloud` whatever `CLOUDSDK_CONFIG` says, on every Firebase
- * CLI start (demo projects included), and an app calling Google APIs gets its
- * tokens there.
+ * blocked, by host: what they are. `registry.npmjs.org` and
+ * `oauth2.googleapis.com` are hosts something else may need, so their line
+ * names what that would take; neither caller has an off switch.
  */
 const HARMLESS_EGRESS: ReadonlyArray<{
 	readonly hosts: readonly string[];

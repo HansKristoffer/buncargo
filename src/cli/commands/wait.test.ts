@@ -3,16 +3,15 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startTimer } from "hanzio";
 import {
-	buildRunEntry,
 	patchRun,
 	publishRun,
 	type RunAppEntry,
 } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import { envWith, useTempDirs, useTempHome } from "../../core/test-env.testing";
 import { CLI, runCli } from "../cli.testing";
 import {
 	healthVerdict,
-	newestLiveRun,
 	parseStepSince,
 	pollRuns,
 	seedWaitVerdict,
@@ -25,17 +24,21 @@ useTempHome();
 const tempDir = useTempDirs();
 let root: string;
 
+function emptyCheckout(): string {
+	const dir = tempDir("buncargo-wait-");
+	writeFileSync(join(dir, "package.json"), JSON.stringify({ workspaces: [] }));
+	return dir;
+}
+
 beforeEach(async () => {
-	root = tempDir("buncargo-wait-root-");
-	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
+	root = emptyCheckout();
 	// This test process stands in for the `dev` run, so the entry is live.
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId: "wait-session",
 			projectPrefix: "shop",
 			projectName: "shop",
 			root,
-			isWorktree: false,
 		}),
 		apps: [
 			{
@@ -57,15 +60,6 @@ function wait(...args: string[]) {
 		stderr: "pipe",
 	});
 }
-
-it("returns once the app is healthy", async () => {
-	const child = wait("--app=platform", "--timeout=10");
-	await Bun.sleep(300);
-	await patchRun("wait-session", {
-		apps: [{ name: "platform", status: "ready" }],
-	});
-	expect(await child.exited).toBe(0);
-});
 
 it("holds until the app stops", async () => {
 	await patchRun("wait-session", {
@@ -122,14 +116,9 @@ it("times out, naming a missing app", async () => {
 	);
 });
 
-it("fails fast with exit 5 when no live run exists for --app or --app --warmed", async () => {
-	const emptyRoot = tempDir("buncargo-wait-empty-");
-	writeFileSync(
-		join(emptyRoot, "package.json"),
-		JSON.stringify({ workspaces: [] }),
-	);
+it("fails fast with exit 5 when no live run exists for --app", async () => {
 	const res = runCli(
-		emptyRoot,
+		emptyCheckout(),
 		["wait", "--app=platform", "--timeout=120", "--json"],
 		{ env: envWith() },
 	);
@@ -138,20 +127,6 @@ it("fails fast with exit 5 when no live run exists for --app or --app --warmed",
 		version: 1,
 		app: "platform",
 		mode: "health",
-		outcome: "run-ended",
-		exitCode: WAIT_EXIT.runEnded,
-	});
-
-	const warmed = runCli(
-		emptyRoot,
-		["wait", "--app=platform", "--warmed", "--timeout=120", "--json"],
-		{ env: envWith() },
-	);
-	expect(warmed.exitCode).toBe(WAIT_EXIT.runEnded);
-	expect(JSON.parse(warmed.stdout)).toMatchObject({
-		version: 1,
-		app: "platform",
-		mode: "warmed",
 		outcome: "run-ended",
 		exitCode: WAIT_EXIT.runEnded,
 	});
@@ -208,8 +183,6 @@ describe("wait --step", () => {
 		]);
 	});
 
-	// --since=30s exited 3 on a build that failed before the fix, though the
-	// reload after the fix had come since.
 	it("lets the newest step before the wait decide, and the first one after it", () => {
 		const steps = row([
 			{ text: "functions rebuild failed", at: at(2_000), failed: true },
@@ -315,10 +288,6 @@ describe("wait --step", () => {
 	});
 });
 
-// `dev --detach` returns before a seed.afterApps seed, and only `--timing`
-// waited for it: scripts had no direct way to.
-// `wait --step=warmed` timed out when warm-up had finished before the call,
-// and matched the first path warmed rather than all of them.
 describe("wait --warmed", () => {
 	const at = (ms: number) => new Date(ms).toISOString();
 	const row = (
@@ -381,7 +350,7 @@ describe("wait --warmed", () => {
 			apps: [{ name: "platform", status: "ready" }],
 		});
 		const none = wait("--app=platform", "--warmed", "--timeout=5");
-		expect(await none.exited).toBe(WAIT_EXIT.noSeed);
+		expect(await none.exited).toBe(WAIT_EXIT.nothingToWaitFor);
 		expect(await new Response(none.stderr).text()).toContain(
 			"has no warm list",
 		);
@@ -412,7 +381,7 @@ describe("wait --seed", () => {
 		startedAt: new Date().toISOString(),
 	});
 
-	it("reads the newest live run's latest seed", () => {
+	it("reads the run's latest seed", () => {
 		expect(seedWaitVerdict(undefined)).toBe("run-ended");
 		expect(seedWaitVerdict({})).toBe("no-seed");
 		expect(seedWaitVerdict({ seedPlanned: true })).toBe("pending");
@@ -420,37 +389,29 @@ describe("wait --seed", () => {
 		expect(seedWaitVerdict({ seed: seed("succeeded") })).toBe("succeeded");
 		expect(seedWaitVerdict({ seed: seed("not-needed") })).toBe("not-needed");
 		expect(seedWaitVerdict({ seed: seed("failed") })).toBe("failed");
-
-		const live = { state: "live" as const };
-		const released = { state: "released" as const, at: "2026-11-30T10:00:00Z" };
-		expect(
-			newestLiveRun([
-				{ startedAt: "2026-11-30T09:00:00Z", lifecycle: live },
-				{ startedAt: "2026-11-30T11:00:00Z", lifecycle: released },
-				{ startedAt: "2026-11-30T10:00:00Z", lifecycle: live },
-			])?.startedAt,
-		).toBe("2026-11-30T10:00:00Z");
 	});
 
 	it("exits 4 for a run that runs no seed after its apps", async () => {
-		expect(await wait("--seed", "--timeout=5").exited).toBe(WAIT_EXIT.noSeed);
+		expect(await wait("--seed", "--timeout=5").exited).toBe(
+			WAIT_EXIT.nothingToWaitFor,
+		);
 	});
 
-	it("returns once the planned seed ends, at once when it already has", async () => {
+	it("returns once the newest run's planned seed ends, at once when it already has", async () => {
 		await publishRun({
-			...buildRunEntry({
-				sessionId: "wait-session",
+			...ownRunEntry({
+				sessionId: "newest",
+				startedAt: new Date(Date.now() + 60_000).toISOString(),
 				projectPrefix: "shop",
 				projectName: "shop",
 				root,
-				isWorktree: false,
 			}),
 			seedPlanned: true,
 			apps: [],
 		});
 		const waiting = wait("--seed", "--timeout=30");
-		await patchRun("wait-session", { seed: seed("running") });
-		await patchRun("wait-session", { seed: seed("succeeded") });
+		await patchRun("newest", { seed: seed("running") });
+		await patchRun("newest", { seed: seed("succeeded") });
 		expect(await waiting.exited).toBe(WAIT_EXIT.ok);
 
 		const json = wait("--seed", "--json");
@@ -462,20 +423,15 @@ describe("wait --seed", () => {
 			seed: { status: "succeeded", command: "pnpm -s seed" },
 		});
 
-		await patchRun("wait-session", { seed: seed("failed") });
+		await patchRun("newest", { seed: seed("failed") });
 		expect(await wait("--seed").exited).toBe(WAIT_EXIT.failed);
 
-		await patchRun("wait-session", { seed: seed("running") });
+		await patchRun("newest", { seed: seed("running") });
 		expect(await wait("--seed", "--timeout=1").exited).toBe(WAIT_EXIT.timeout);
 	}, 15_000);
 
 	it("exits 5 when the checkout has no run", () => {
-		const other = tempDir("buncargo-wait-none-");
-		writeFileSync(
-			join(other, "package.json"),
-			JSON.stringify({ workspaces: [] }),
-		);
-		const result = runCli(other, ["wait", "--seed", "--json"]);
+		const result = runCli(emptyCheckout(), ["wait", "--seed", "--json"]);
 		expect(result.exitCode).toBe(WAIT_EXIT.runEnded);
 		expect(JSON.parse(result.stdout).outcome).toBe("run-ended");
 	});

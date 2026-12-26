@@ -1,14 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isRecord } from "hanzio";
+import { recordOrEmpty } from "../core/json-shape";
 import { findMonorepoRoot } from "../core/ports";
-
-/**
- * `shopify.app*.toml`, read for app code, scripts and the integration.
- *
- * The toml is the source of truth for `client_id`, scopes and the app URL;
- * reading it here removes the need to copy them into secrets or env files.
- */
 
 export interface ShopifyWebhookSubscription {
 	topics?: string[];
@@ -71,14 +64,11 @@ function asBoolean(value: unknown): boolean | undefined {
 	return typeof value === "boolean" ? value : undefined;
 }
 
-/** A table of the toml; empty without one. */
-function table(value: unknown): Record<string, unknown> {
-	return isRecord(value) ? value : {};
-}
-
 function scopesOf(raw: Record<string, unknown>): string[] {
 	const scopes =
-		asString(table(raw.access_scopes).scopes) ?? asString(raw.scopes) ?? "";
+		asString(recordOrEmpty(raw.access_scopes).scopes) ??
+		asString(raw.scopes) ??
+		"";
 	return scopes
 		.split(",")
 		.map((scope) => scope.trim())
@@ -94,9 +84,9 @@ export function parseShopifyAppConfig(
 	const clientId = asString(raw.client_id);
 	if (!clientId) throw new Error(`${path} has no client_id`);
 
-	const webhooks = table(raw.webhooks);
-	const build = table(raw.build);
-	const proxy = table(raw.app_proxy);
+	const webhooks = recordOrEmpty(raw.webhooks);
+	const build = recordOrEmpty(raw.build);
+	const proxy = recordOrEmpty(raw.app_proxy);
 
 	return {
 		name,
@@ -127,6 +117,28 @@ export function parseShopifyAppConfig(
 		devStoreUrl: asString(build.dev_store_url),
 		raw,
 	};
+}
+
+/** A top-level `key = value` (before the first table), replaced or added. */
+export function setTopLevelKey(
+	toml: string,
+	key: string,
+	value: string | string[],
+): string {
+	const firstTable = toml.search(/^[ \t]*\[/m);
+	const head = firstTable < 0 ? toml : toml.slice(0, firstTable);
+	const tail = firstTable < 0 ? "" : toml.slice(firstTable);
+	const line = `${key} = ${JSON.stringify(value)}`;
+	// The value: an array, maybe over several lines, or the rest of the line.
+	const pattern = new RegExp(
+		`^[ \\t]*${key}[ \\t]*=[ \\t]*(\\[[^\\]]*\\])?.*$`,
+		"m",
+	);
+
+	if (pattern.test(head)) return `${head.replace(pattern, () => line)}${tail}`;
+
+	const extended = `${head.trimEnd()}\n\n${line}\n`.trimStart();
+	return tail ? `${extended}\n${tail}` : extended;
 }
 
 /**

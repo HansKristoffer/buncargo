@@ -40,9 +40,8 @@ export function parseProcessTable(output: string): ProcessRow[] {
 	return rows;
 }
 
-/** The process table, or `undefined` when `ps` cannot be run (Windows). */
+/** The process table, or `undefined` when `ps` cannot be run. */
 async function readProcessTable(): Promise<ProcessRow[] | undefined> {
-	if (process.platform === "win32") return undefined;
 	// `-ww`: Linux `ps` cuts lines to `$COLUMNS` otherwise, and a worker's
 	// command line is far longer than a terminal.
 	const { stdout, exitCode } = await execAsync(
@@ -109,7 +108,7 @@ function linuxDescendantRows(pid: number): ProcessRow[] | undefined {
 /**
  * Every process below `pid`: on Linux from `/proc`, for that tree only;
  * elsewhere from one `ps` of the machine, read once per doctor run.
- * Undefined when neither can be read (Windows).
+ * Undefined when neither can be read.
  */
 export async function readDescendantRows(
 	pid: number,

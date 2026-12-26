@@ -1,14 +1,7 @@
 import { isOneOf, typedKeys } from "hanzio";
-import type { BuiltInServiceEnvVarMap, DockerPresetName } from "../types";
+import type { DockerPresetName, ServiceEnvVarMap } from "../types";
 
-/**
- * Canonical env var surface contributed by each built-in service preset.
- *
- * This is the single runtime source of truth for "which presets exist". The
- * `satisfies` clause ties it to {@link BuiltInServiceEnvVarMap}, so adding a
- * preset to the type without adding it here is a compile error (and the compose
- * builder registry in `docker-compose/services` is pinned the same way).
- */
+/** The built-in presets and the env vars each derives. The preset types and the Compose builder registry follow it. */
 export const BUILT_IN_SERVICE_ENV_VARS = {
 	postgres: {
 		DATABASE_URL: "url",
@@ -30,7 +23,7 @@ export const BUILT_IN_SERVICE_ENV_VARS = {
 	minio: {
 		MINIO_URL: "url",
 	},
-} as const satisfies BuiltInServiceEnvVarMap;
+} satisfies Record<string, ServiceEnvVarMap>;
 
 export const DOCKER_PRESET_NAMES: readonly DockerPresetName[] = typedKeys(
 	BUILT_IN_SERVICE_ENV_VARS,

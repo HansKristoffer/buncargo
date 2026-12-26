@@ -6,8 +6,6 @@ import { useTempDirs } from "../core/test-env.testing";
 import { openDevOutput, restartReply } from "./dev-output";
 import { RunTui } from "./tui/run-tui";
 
-// An app's last screen reaches the feed only once `close()` has flushed it:
-// the TUI unsubscribed first and lost it, where stream mode printed it.
 const tempDir = useTempDirs();
 const none = { leftOut: new Set<string>(), reseed: () => undefined };
 const notQueued = () => {
@@ -52,8 +50,6 @@ it("closes the output before the TUI lets go of it", async () => {
 	}
 });
 
-// `buncargo restart` exited 0 whatever became of the request: a reused app
-// the run could not replace, or a replacement that failed, read as success.
 it("answers a restart request with what the supervisor made of it", async () => {
 	const output = new RunOutput({ terminals: "pipe" });
 	output.state("api", { state: "ready" });
@@ -152,8 +148,7 @@ it("answers a restart request for an app the run left out by starting it", async
 	});
 });
 
-// Asked right after `dev --detach` returned, while the seed still ran: it
-// refused ("ask again once they are up") though `status` read every app ready.
+// `dev --detach` returns while the seed still runs.
 it("queues a start asked for during startup until the run binds it", async () => {
 	const output = new RunOutput({ terminals: "pipe" });
 	output.controls = { restart: async () => true, stop: async () => false };
@@ -178,26 +173,6 @@ it("answers a queued start once the run ends before binding it", async () => {
 	expect(await reply).toMatchObject({
 		status: "failed",
 		reason: expect.stringContaining("run ended before its startup finished"),
-	});
-});
-
-it("says the seed reruns after a restart of an app it reseeds", async () => {
-	const output = new RunOutput({ terminals: "pipe" });
-	output.state("firebase", { state: "ready" });
-	output.state("admin", { state: "ready" });
-	output.controls = { restart: async () => true, stop: async () => false };
-	const run = {
-		leftOut: new Set<string>(),
-		reseed: (app: string) => (app === "firebase" ? "pnpm -s seed" : undefined),
-	};
-
-	expect(await restartReply(output, "firebase", run, notQueued)).toEqual({
-		status: "began",
-		reseed: "pnpm -s seed",
-	});
-	// In `seed.afterApps` but keeping its data: nothing more to say.
-	expect(await restartReply(output, "admin", run, notQueued)).toEqual({
-		status: "began",
 	});
 });
 

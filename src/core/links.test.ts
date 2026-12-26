@@ -518,6 +518,7 @@ describe("linkedPortsOf and stray loopback exemption", () => {
 				},
 			],
 			ports: { frontend: 3000, api: 1000 },
+			extraPorts: [],
 			allowedPorts: ports,
 			isListening: () => true,
 		});

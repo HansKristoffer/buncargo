@@ -10,57 +10,39 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { isRecord } from "hanzio";
+import { isBoolean, isRecord, isString, timeoutSignal } from "hanzio";
 import { childProcessEnv } from "./child-env";
 import { installConnectBundle } from "./connect/bundle";
 import { pollUntil } from "./deadline";
 import { withFileLock } from "./file-lock";
+import { arrayOf, object } from "./json-shape";
 import { runSync } from "./process/exec";
 import { declineMarker } from "./prompt";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
+import { REGISTRY_VERSION } from "./run-registry";
 import { barOfferOptedOut, isCI } from "./runtime-flags";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
 import { downloadToolAsset, type ToolFetch } from "./tool-install";
 
 /**
- * BuncargoBar, the macOS menu bar app that reads the run registry.
- *
- * The CLI notices that it is missing, offers it once, installs a prebuilt
- * release, and keeps it current. It is the *only* updater: the app itself
- * ships no update checker, and one updater is what keeps two of them from
- * racing on the same bundle.
- *
- * Everything here is best-effort. The app is optional; a failed download must
- * read as "not installed" and never as a broken `buncargo dev`.
+ * Installing and updating BuncargoBar, whose only updater is this CLI. The app
+ * is optional: a failure here must never read as a broken `buncargo dev`.
  */
 
 export const BAR_APP_NAME = "BuncargoBar";
 const BAR_BUNDLE_NAME = `${BAR_APP_NAME}.app`;
-const BAR_DECLINE_FILENAME = "bar-declined";
-const BAR_MANIFEST_FILENAME = "bar.json";
 const MANIFEST_VERSION = 1;
 
-/**
- * `Info.plist` key holding the `runs.json` schema the bundle can decode.
- *
- * Stamped by `menubar/scripts/package.sh` from the shared fixture. A bundle
- * without the key decodes v1.
- */
+/** The `runs.json` schema a bundle decodes, stamped by `package.sh`; without the key, v1. */
 const REGISTRY_VERSION_KEY = "BuncargoRegistryVersion";
 const ASSUMED_REGISTRY_VERSION = 1;
 
-/**
- * A background check has no user waiting on it, and must not keep a dev run's
- * event loop alive on a hung connection.
- */
+/** Short: a hung connection must not keep a dev run's event loop alive. */
 const RELEASE_FETCH_TIMEOUT_MS = 5000;
 
 /** How long a polite quit gets before `pkill`. */
 const QUIT_TIMEOUT_MS = 3000;
 const QUIT_POLL_MS = 100;
-
-/** An install from `--source`, which has no release version to compare. */
-export const BAR_SOURCE_VERSION = "source";
 
 // 100, not 20: CLI releases share this list and only the `bar-v` ones count.
 const RELEASES_ENDPOINT =
@@ -68,7 +50,7 @@ const RELEASES_ENDPOINT =
 /** Tags for the app, kept apart from the CLI's own `v*` tags. */
 const BAR_TAG_PREFIX = "bar-v";
 
-export const barDecline = declineMarker(BAR_DECLINE_FILENAME);
+export const barDecline = declineMarker("bar-declined");
 
 export interface BarManifest {
 	cli?: { program: string; script: string };
@@ -80,7 +62,7 @@ export interface BarManifest {
 }
 
 export function getBarManifestPath(): string {
-	return stateFilePath(BAR_MANIFEST_FILENAME);
+	return stateFilePath("bar.json");
 }
 
 /** The manifest built from the fields that checked out, never the raw value. */
@@ -164,13 +146,7 @@ function candidateBundlePaths(folders: BarFolders): string[] {
 	];
 }
 
-/**
- * Is the app on this machine?
- *
- * Two `existsSync` calls and one small file read, deliberately: this runs on
- * every `buncargo dev`, and the whole point of the command is to start fast.
- * No Spotlight query, no `mdfind`, no process listing.
- */
+/** The installed app's path. Runs on every `buncargo dev`, so it never spawns a process. */
 export function findInstalledBar(): string | undefined {
 	const manifest = readBarManifest();
 	if (manifest && existsSync(manifest.path)) return manifest.path;
@@ -187,19 +163,13 @@ export interface InstalledBarInfo {
 	registryVersion: number;
 }
 
-/**
- * What the installed bundle says about itself.
- *
- * A regex over our own `Info.plist` (written by `package.sh`) rather than a
- * `plutil` spawn: this runs on the `buncargo dev` path, where a process spawn
- * costs more than reading the file.
- */
+/** What the installed bundle says about itself, on the `buncargo dev` path too. */
 export function readInstalledBarInfo(): InstalledBarInfo | undefined {
 	const path = findInstalledBar();
 	return path ? readBundleInfo(path) : undefined;
 }
 
-/** The same read, for a bundle that is not installed yet. */
+/** Read from `Info.plist` by regex: a `plutil` spawn costs more than the file. */
 export function readBundleInfo(path: string): InstalledBarInfo {
 	let plist = "";
 	try {
@@ -211,110 +181,69 @@ export function readBundleInfo(path: string): InstalledBarInfo {
 	}
 	return {
 		path,
-		version: plistString(plist, "CFBundleShortVersionString"),
+		version: plistValue(plist, "CFBundleShortVersionString") || undefined,
 		registryVersion:
-			plistInteger(plist, REGISTRY_VERSION_KEY) ?? ASSUMED_REGISTRY_VERSION,
+			Number(plistValue(plist, REGISTRY_VERSION_KEY)) ||
+			ASSUMED_REGISTRY_VERSION,
 	};
 }
 
-function plistValue(
-	plist: string,
-	key: string,
-	type: "string" | "integer",
-): string | undefined {
-	const pattern = new RegExp(`<key>${key}</key>\\s*<${type}>([^<]*)</${type}>`);
+function plistValue(plist: string, key: string): string | undefined {
+	const pattern = new RegExp(
+		`<key>${key}</key>\\s*<(?:string|integer)>([^<]*)<`,
+	);
 	return pattern.exec(plist)?.[1]?.trim();
 }
 
-function plistString(plist: string, key: string): string | undefined {
-	const value = plistValue(plist, key, "string");
-	return value ? value : undefined;
-}
-
-function plistInteger(plist: string, key: string): number | undefined {
-	const value = plistValue(plist, key, "integer");
-	if (value === undefined) return undefined;
-	const parsed = Number.parseInt(value, 10);
-	return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-export function isBarSupported(
-	platform: NodeJS.Platform = process.platform,
-): boolean {
-	return platform === "darwin";
+export function isBarSupported(): boolean {
+	return process.platform === "darwin";
 }
 
 /** Whether the install offer is off: `BUNCARGO_BAR=0`, or CI. */
-export function isBarOfferDisabled(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return barOfferOptedOut(env) || isCI(env);
+export function isBarOfferDisabled(): boolean {
+	return barOfferOptedOut() || isCI();
 }
 
 export interface BarRelease {
-	tag: string;
 	version: string;
 	zipUrl: string;
 	checksumUrl?: string;
 }
 
-interface GithubAsset {
-	name?: unknown;
-	browser_download_url?: unknown;
-}
+const isReleaseList = arrayOf(
+	object({
+		tag_name: isString,
+		prerelease: isBoolean,
+		assets: arrayOf(object({ name: isString, browser_download_url: isString })),
+	}),
+);
 
-interface GithubRelease {
-	tag_name?: unknown;
-	draft?: unknown;
-	prerelease?: unknown;
-	assets?: unknown;
-}
-
-/**
- * The newest app release.
- *
- * Not `releases/latest`: that endpoint returns whichever release was published
- * most recently across the whole repository, which is usually a CLI `v*` tag
- * with no app in it.
- */
+/** The newest app release. Not `releases/latest`: that is usually a CLI `v*` tag. */
 export async function fetchLatestBarRelease(
 	signal?: AbortSignal,
 ): Promise<BarRelease | undefined> {
-	const timeout = AbortSignal.timeout(RELEASE_FETCH_TIMEOUT_MS);
 	const response = await fetch(RELEASES_ENDPOINT, {
 		headers: { Accept: "application/vnd.github+json" },
-		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+		signal: timeoutSignal(RELEASE_FETCH_TIMEOUT_MS, signal),
 	});
 	if (!response.ok) {
 		throw new Error(`GitHub returned ${response.status} listing releases`);
 	}
-	const releases = (await response.json()) as GithubRelease[];
-	if (!Array.isArray(releases)) return undefined;
+	const releases: unknown = await response.json();
+	if (!isReleaseList(releases)) return undefined;
 
-	for (const release of releases) {
-		const tag = typeof release.tag_name === "string" ? release.tag_name : "";
-		if (!tag.startsWith(BAR_TAG_PREFIX)) continue;
-		if (release.draft === true || release.prerelease === true) continue;
+	for (const { tag_name: tag, prerelease, assets } of releases) {
+		if (!tag.startsWith(BAR_TAG_PREFIX) || prerelease) continue;
 
-		const assets = Array.isArray(release.assets)
-			? (release.assets as GithubAsset[])
-			: [];
-		const zip = assets.find(
-			(asset) => typeof asset.name === "string" && asset.name.endsWith(".zip"),
-		);
-		if (!zip || typeof zip.browser_download_url !== "string") continue;
-
-		const checksum = assets.find(
-			(asset) =>
-				typeof asset.name === "string" && asset.name.endsWith(".zip.sha256"),
-		);
-		const checksumUrl = checksum?.browser_download_url;
+		const assetUrl = (suffix: string) =>
+			assets.find((asset) => asset.name.endsWith(suffix))?.browser_download_url;
+		const zipUrl = assetUrl(".zip");
+		if (!zipUrl) continue;
 
 		return {
-			tag,
 			version: tag.slice(BAR_TAG_PREFIX.length),
-			zipUrl: zip.browser_download_url,
-			checksumUrl: typeof checksumUrl === "string" ? checksumUrl : undefined,
+			zipUrl,
+			checksumUrl: assetUrl(".zip.sha256"),
 		};
 	}
 	return undefined;
@@ -331,7 +260,7 @@ const MAX_CHECKSUM_BYTES = 4096;
 export async function downloadBarRelease(
 	release: BarRelease,
 	to: string,
-	options: { signal: AbortSignal; fetch?: ToolFetch },
+	options: { signal?: AbortSignal; fetch?: ToolFetch },
 ): Promise<void> {
 	if (!release.checksumUrl) {
 		throw new Error(
@@ -384,37 +313,21 @@ export interface BarInstallResult {
 	relaunched?: boolean;
 }
 
-export interface BarInstallOptions {
-	/** The run's signal: the download stops when it fires. */
-	signal: AbortSignal;
-	/**
-	 * Refuse a release whose bundle cannot decode this `runs.json` version.
-	 *
-	 * The guard for a CLI release that goes out before its matching `bar-v*`
-	 * one: better to keep the old app and say so than to install a second app
-	 * that also cannot read the registry.
-	 */
-	minRegistryVersion?: number;
-}
-
 /**
- * Download and install the app, replacing any copy already there.
- *
- * `ditto` rather than `unzip`, matching how the release is packed: it is the
- * only extractor that reliably preserves a bundle's code signature and
- * resource forks.
- *
- * The lock is on the manifest, so two `buncargo dev`s starting together
- * serialise here instead of racing on one bundle.
+ * Download and install the app, replacing any copy already there. The manifest
+ * lock keeps two `buncargo dev`s from racing on one bundle; the download stops
+ * when `signal` fires. `found` is the release, when the caller already looked
+ * it up.
  */
 export async function installBar(
-	options: BarInstallOptions,
+	signal?: AbortSignal,
+	found?: BarRelease,
 ): Promise<BarInstallResult> {
 	if (!isBarSupported()) {
 		throw new Error(`${BAR_APP_NAME} is macOS only.`);
 	}
 
-	const release = await fetchLatestBarRelease(options.signal);
+	const release = found ?? (await fetchLatestBarRelease(signal));
 	if (!release) {
 		throw new Error(
 			`No ${BAR_APP_NAME} release published yet. Build it from source with \`buncargo bar install --source\`.`,
@@ -423,22 +336,23 @@ export async function installBar(
 
 	return withFileLock(
 		getBarManifestPath(),
-		() => applyRelease(release, options),
-		{ signal: options.signal },
+		() => applyRelease(release, signal),
+		{ signal },
 	);
 }
 
 async function applyRelease(
 	release: BarRelease,
-	options: BarInstallOptions,
+	signal: AbortSignal | undefined,
 ): Promise<BarInstallResult> {
 	const discoveryScript = installConnectBundle();
 	const workspace = mkdtempSync(join(tmpdir(), "buncargo-bar-"));
 	try {
 		const zipPath = join(workspace, "bar.zip");
-		await downloadBarRelease(release, zipPath, { signal: options.signal });
+		await downloadBarRelease(release, zipPath, { signal });
 
 		const extracted = join(workspace, "extracted");
+		// Not `unzip`: only `ditto` reliably keeps the bundle's code signature.
 		const unzip = run(["ditto", "-x", "-k", zipPath, extracted]);
 		if (unzip.exitCode !== 0) {
 			throw new Error(unzip.stderr.trim() || "could not expand the archive");
@@ -449,14 +363,12 @@ async function applyRelease(
 			throw new Error(`The release archive has no ${BAR_BUNDLE_NAME} in it.`);
 		}
 
-		// Before touching the installed copy: a release that still cannot read
-		// this CLI's registry is not an upgrade, and swapping it in would only
-		// replace one unusable app with another.
-		const incoming = readBundleInfo(source);
-		const required = options.minRegistryVersion;
-		if (required !== undefined && incoming.registryVersion < required) {
+		// A CLI release can go out before its matching `bar-v*` one: an app that
+		// cannot read this registry would only show an empty menu.
+		const { registryVersion } = readBundleInfo(source);
+		if (registryVersion < REGISTRY_VERSION) {
 			throw new Error(
-				`${BAR_APP_NAME} ${release.version} reads runs.json v${incoming.registryVersion}, but this buncargo writes v${required}. No compatible release is published yet.`,
+				`${BAR_APP_NAME} ${release.version} reads runs.json v${registryVersion}, but this buncargo writes v${REGISTRY_VERSION}. No compatible release is published yet.`,
 			);
 		}
 
@@ -489,17 +401,14 @@ async function applyRelease(
 	}
 }
 
-/** Copies a bundle from one path to another; whether it did, and why not. */
-export type BundleCopy = (
-	from: string,
-	to: string,
-) => { ok: true } | { ok: false; error: string };
+/** Copies a bundle from one path to another, or throws why it could not. */
+export type BundleCopy = (from: string, to: string) => void;
 
 const dittoCopy: BundleCopy = (from, to) => {
 	const copy = run(["ditto", from, to]);
-	return copy.exitCode === 0
-		? { ok: true }
-		: { ok: false, error: copy.stderr.trim() };
+	if (copy.exitCode !== 0) {
+		throw new Error(copy.stderr.trim() || `could not copy the app to ${to}`);
+	}
 };
 
 /**
@@ -519,22 +428,18 @@ export function replaceBundle(
 	const previous = `${target}.previous`;
 
 	rmSync(staged, { recursive: true, force: true });
-	const copied = copy(source, staged);
-	if (!copied.ok) {
-		rmSync(staged, { recursive: true, force: true });
-		throw new Error(copied.error || `could not install to ${target}`);
-	}
-
-	rmSync(previous, { recursive: true, force: true });
-
-	const installed = existsSync(target);
-	if (installed) renameSync(target, previous);
-
+	let movedAside = false;
 	try {
+		copy(source, staged);
+		rmSync(previous, { recursive: true, force: true });
+		if (existsSync(target)) {
+			renameSync(target, previous);
+			movedAside = true;
+		}
 		renameSync(staged, target);
 	} catch (error) {
 		// Put the installed app back rather than leave none.
-		if (installed) renameSync(previous, target);
+		if (movedAside) renameSync(previous, target);
 		rmSync(staged, { recursive: true, force: true });
 		throw error;
 	}
@@ -552,11 +457,11 @@ export async function installBarFromSource(
 ): Promise<BarInstallResult> {
 	return withFileLock(getBarManifestPath(), async () => {
 		const discoveryScript = installConnectBundle();
-		const script = join(repoRoot, "menubar", "scripts", "install.sh");
+		const script = join(repoRoot, "menubar", "scripts", "package.sh");
 		if (!existsSync(script)) {
 			throw new Error(`No menubar sources at ${script}.`);
 		}
-		const build = spawnSync("bash", [script], {
+		const build = spawnSync("bash", [script, "--install", "--open"], {
 			env: childProcessEnv(),
 			stdio: "inherit",
 		});
@@ -573,10 +478,8 @@ export async function installBarFromSource(
 	});
 }
 
-export function openBar(path?: string): void {
-	const bundle = path ?? findInstalledBar();
-	if (!bundle) throw new Error(`${BAR_APP_NAME} is not installed.`);
-	run(["open", bundle]);
+export function openBar(path: string): void {
+	run(["open", path]);
 }
 
 export function isBarRunning(): boolean {
@@ -584,14 +487,9 @@ export function isBarRunning(): boolean {
 }
 
 /**
- * Quit a running app and wait for it to actually go.
- *
- * `osascript` asks politely, which is what lets the app tear its status item
- * down; `pkill` is the backstop for one that ignores the request. Both callers
- * remove or replace the bundle next, so it must not return while the process
- * still holds it.
- *
- * Returns whether it was running, which is what decides a relaunch.
+ * Quit a running app, politely first so it removes its status item, and say
+ * whether it was running. Both callers replace or remove the bundle next, so
+ * this must not return while the process still holds it.
  */
 async function quitBar(): Promise<boolean> {
 	if (!isBarRunning()) return false;

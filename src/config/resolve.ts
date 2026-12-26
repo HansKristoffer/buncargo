@@ -11,18 +11,19 @@ import {
 import { presetDefinition } from "../docker-compose/services";
 import { appClosure } from "../planning";
 import type {
+	AnyApps,
+	AnyLinks,
 	AnyProfileConfig,
+	AnyServices,
 	AppConfig,
 	DockerComposeServiceRaw,
 	DockerPresetName,
 	EgressGuardOption,
 	EnvValues,
-	LinkConfig,
 	ResolvedApp,
 	ResolvedApps,
 	ResolvedDocker,
-	ResolvedEgressGuardConfig,
-	ResolvedLinkConfig,
+	ResolvedFields,
 	ResolvedService,
 	ResolvedServices,
 	SecretsScopeInput,
@@ -272,16 +273,16 @@ export function resolveApp(declared: AppConfig): ResolvedApp {
 		: { ...base, ...endpoint, kind: "server", devCommand };
 }
 
-export function resolveServices<
-	TServices extends Record<string, ServiceConfig>,
->(services: TServices): ResolvedServices<TServices> {
-	const all: Record<string, ServiceConfig> = services;
+export function resolveServices<TServices extends AnyServices>(
+	services: TServices,
+): ResolvedServices<TServices> {
+	const all: AnyServices = services;
 	return mapValues(all, (service, key) =>
 		resolveService(key, service),
 	) as ResolvedServices<TServices>;
 }
 
-export function resolveApps<TApps extends Record<string, AppConfig>>(
+export function resolveApps<TApps extends AnyApps>(
 	apps: TApps | undefined,
 ): ResolvedApps<TApps> {
 	return mapValues(apps ?? {}, (app) => resolveApp(app)) as ResolvedApps<TApps>;
@@ -362,9 +363,9 @@ export function applyProfileTasks(
  */
 export function resolveConfig<
 	TConfig extends {
-		services: Record<string, ServiceConfig>;
-		apps?: Record<string, AppConfig>;
-		links?: Readonly<Record<string, LinkConfig>>;
+		services: AnyServices;
+		apps?: AnyApps;
+		links?: Readonly<AnyLinks>;
 		env?: (...args: never[]) => EnvValues;
 		secrets?: SecretsScopeInput | false;
 		egressGuard?: EgressGuardOption;
@@ -374,19 +375,13 @@ export function resolveConfig<
 >(
 	config: TConfig,
 	options?: { profile?: string; onlyApps?: readonly string[] },
-): Omit<TConfig, "services" | "apps" | "links" | "egressGuard"> & {
-	services: ResolvedServices<TConfig["services"]>;
-	apps: ResolvedApps<NonNullable<TConfig["apps"]>>;
-	links?: Readonly<Record<string, ResolvedLinkConfig>>;
-	egressGuard?: ResolvedEgressGuardConfig;
-	requireLocalHttps?: boolean;
-	activeApps?: ReadonlySet<string>;
-} {
+): Omit<TConfig, "services" | "apps" | "links" | "egressGuard"> &
+	ResolvedFields<TConfig["services"], NonNullable<TConfig["apps"]>> {
 	const activeProfile = selectActiveProfile(config.profiles, options?.profile);
-	const effectiveSecrets =
-		activeProfile?.secrets !== undefined
-			? mergeSecretsConfig(config.secrets, activeProfile.secrets)
-			: config.secrets;
+	const effectiveSecrets = mergeSecretsConfig(
+		config.secrets,
+		activeProfile?.secrets,
+	);
 	const effectiveEnv = composeEnv(config.env, activeProfile?.env);
 	const effectiveLinks = applyProfileLinkOverrides(
 		config.links,

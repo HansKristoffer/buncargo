@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach } from "bun:test";
 import {
 	chmodSync,
 	lstatSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	realpathSync,
@@ -9,7 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Clock } from "./clock";
 import { pollUntil } from "./deadline";
 import { CI_ENV_VARS } from "./runtime-flags";
@@ -109,10 +110,7 @@ export type EnvOverrides = Record<string, string | undefined>;
  * Every CI signal unset: spread into overrides to look like a developer's
  * machine, for behaviour buncargo turns off in CI (named hosts, Docker
  * auto-start).
- *
- * Clearing `CI` alone was wrong on exactly one machine: the GitHub Actions
- * runner, which also sets `GITHUB_ACTIONS`. The names come from
- * {@link CI_ENV_VARS}, so they cannot drift from the detector.
+ * `CI` alone is not enough: GitHub Actions also sets `GITHUB_ACTIONS`.
  */
 export const NOT_CI: EnvOverrides = Object.fromEntries(
 	CI_ENV_VARS.map((name) => [name, undefined]),
@@ -126,7 +124,7 @@ function setEnv(values: EnvOverrides): void {
 }
 
 /** Apply `overrides` to `process.env`; the returned function puts it back. */
-function applyEnv(overrides: EnvOverrides): () => void {
+export function applyEnv(overrides: EnvOverrides): () => void {
 	const saved = Object.fromEntries(
 		Object.keys(overrides).map((name) => [name, process.env[name]]),
 	);
@@ -213,6 +211,14 @@ export async function until<T>(
 	return value;
 }
 
+/** Write `files` (path to content) under `root`, making their folders. */
+export function writeFiles(root: string, files: Record<string, string>): void {
+	for (const [path, content] of Object.entries(files)) {
+		mkdirSync(dirname(join(root, path)), { recursive: true });
+		writeFileSync(join(root, path), content);
+	}
+}
+
 /**
  * Write an executable `#!/bin/sh` script `name` with `body` into `dir` and
  * return its path: a stand-in for a binary a test puts first on `PATH`.
@@ -224,6 +230,24 @@ export function fakeBinary(dir: string, name: string, body: string): string {
 	return path;
 }
 
+/** Run git in `cwd`, committing as a throwaway identity; its stdout. Throws when it fails. */
+export function git(cwd: string, ...args: string[]): string {
+	const result = Bun.spawnSync(
+		["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args],
+		{ cwd, env: process.env },
+	);
+	if (!result.success)
+		throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+	return result.stdout.toString();
+}
+
+/** Make `root` a repository on `main` with one commit of what it holds. */
+export function commitRepo(root: string): void {
+	git(root, "init", "-q", "-b", "main");
+	git(root, "add", ".");
+	git(root, "commit", "-q", "--allow-empty", "-m", "base");
+}
+
 /**
  * The opt-in suites that run against the real machine on purpose
  * (docs/testing.md). The preload keeps the real `HOME` when one is set: they
@@ -232,10 +256,8 @@ export function fakeBinary(dir: string, name: string, body: string): string {
  */
 export const REAL_MACHINE_SUITES = [
 	"BUNCARGO_TEST_APPLE_CONTAINER",
-	"BUNCARGO_TEST_CLOUDFLARED_SMOKE",
-	"BUNCARGO_TEST_CLOUDFLARED_E2E",
+	"BUNCARGO_TEST_CLOUDFLARED",
 	"BUNCARGO_TEST_FRP",
-	"BUNCARGO_TEST_HOSTS",
 	"BUNCARGO_TEST_HOSTS_SOAK",
 	"BUNCARGO_TEST_PRISMA",
 	"BUNCARGO_TEST_PROXY_IDLE",
@@ -243,13 +265,11 @@ export const REAL_MACHINE_SUITES = [
 ] as const;
 
 /**
- * Whether every one of `suites` is switched on (`=1`): the one gate for an
- * opt-in suite, as `describe.skipIf(!optedIn("BUNCARGO_TEST_…"))`.
+ * Whether `suite` is switched on (`=1`): the one gate for an opt-in suite, as
+ * `describe.skipIf(!optedIn("BUNCARGO_TEST_…"))`.
  */
-export function optedIn(
-	...suites: (typeof REAL_MACHINE_SUITES)[number][]
-): boolean {
-	return suites.every((name) => process.env[name] === "1");
+export function optedIn(suite: (typeof REAL_MACHINE_SUITES)[number]): boolean {
+	return process.env[suite] === "1";
 }
 
 /**
@@ -264,6 +284,19 @@ export function freePorts(count: number): number[] {
 	const ports = listeners.map((listener) => listener.port);
 	for (const listener of listeners) listener.stop(true);
 	return ports;
+}
+
+/** A clock that jumps ahead instead of waiting. */
+export function steppedClock(): Clock {
+	let at = 0;
+	return {
+		now: () => at,
+		setTimer(fire, ms) {
+			at += ms;
+			queueMicrotask(fire);
+			return () => {};
+		},
+	};
 }
 
 /** Controllable virtual clock for deterministic time-based tests (Effect's `TestClock` pattern). */
@@ -282,24 +315,15 @@ export interface TestClock extends Clock {
 /** A deterministic virtual clock that advances only when told. */
 export function createTestClock(initialNow = 0): TestClock {
 	let current = initialNow;
-	let nextId = 1;
-	const timers: { id: number; at: number; fire: () => void }[] = [];
+	const timers: { at: number; fire: () => void }[] = [];
 
 	const takeNextDue = (limit: number) => {
-		let bestIndex = -1;
-		for (let i = 0; i < timers.length; i++) {
-			const entry = timers[i];
-			if (entry.at > limit) continue;
-			if (
-				bestIndex === -1 ||
-				entry.at < timers[bestIndex].at ||
-				(entry.at === timers[bestIndex].at && entry.id < timers[bestIndex].id)
-			) {
-				bestIndex = i;
-			}
-		}
-		if (bestIndex === -1) return undefined;
-		return timers.splice(bestIndex, 1)[0];
+		// Timers due at one time fire in the order they were set: sort is stable.
+		const [next] = timers
+			.filter((timer) => timer.at <= limit)
+			.sort((a, b) => a.at - b.at);
+		if (next) timers.splice(timers.indexOf(next), 1);
+		return next;
 	};
 
 	const flushMicrotasks = async () => {
@@ -309,7 +333,7 @@ export function createTestClock(initialNow = 0): TestClock {
 	return {
 		now: () => current,
 		setTimer(fire, ms) {
-			const entry = { id: nextId++, at: current + Math.max(0, ms), fire };
+			const entry = { at: current + Math.max(0, ms), fire };
 			timers.push(entry);
 			return () => {
 				const index = timers.indexOf(entry);

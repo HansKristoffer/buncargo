@@ -8,7 +8,6 @@ import {
 	describeOffsetClaimOverlap,
 	markOffsetClaimsReclaimed,
 	offsetClaimHolder,
-	offsetClaimRoot,
 	offsetClaimsOf,
 	overlappingOffsetClaims,
 	readHeldOffsetClaims,
@@ -160,7 +159,7 @@ async function pinPorts(value: string): Promise<number> {
 	const running = (await findRunsByRoot(env.root).catch(() => [])).length > 0;
 	log.hint(
 		running
-			? "The run in this checkout still uses the old ports: restart it (`buncargo stop --all`, then `buncargo dev`)."
+			? "The run in this checkout still uses the old ports: restart it (`buncargo stop`, then `buncargo dev`)."
 			: "The next `buncargo dev` starts on the new ports.",
 	);
 
@@ -193,16 +192,9 @@ async function confirmRelease(
 const PORTS_RELEASE_REFUSED = 3;
 
 /**
- * `buncargo ports release --root <path>`: drop another checkout's claims.
- *
- * A claim protects an idle checkout's ports and project name, so none is
- * dropped by age unless asked (`--idle`) or the range is full. One left by a
- * config its checkout no longer runs (a renamed projectPrefix, not started
- * since) refuses every other checkout under that name until it runs again or
- * is deleted; this is the way out.
- * It refuses while the checkout has a run or standing containers, and
- * touches no container or volume. Exits 3 when a run used a claim between
- * the listing and the release, which keeps that claim.
+ * `ports release --root`: drop another checkout's claims, such as those of a
+ * projectPrefix it no longer uses. Refused while it has a run or standing
+ * containers.
  */
 async function releaseClaims(root: string, yes: boolean): Promise<number> {
 	const claims = offsetClaimsOf(root);
@@ -212,25 +204,19 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 		return 0;
 	}
 
-	const roots = new Set(
-		Object.entries(claims).map(([key, claim]) => offsetClaimRoot(key, claim)),
-	);
-	for (const claimRoot of roots) {
-		const { live, held } = await findCheckoutRuns(claimRoot);
-		const stop = `Stop it first: \`buncargo stop --all --root ${claimRoot}\`.`;
-
-		if (live.length > 0) {
-			throw new CliError(
-				`${claimRoot} is running (pid ${live.map((run) => run.pid).join(", ")}), so its claims are in use.`,
-				[stop],
-			);
-		}
-		if (held.length > 0) {
-			throw new CliError(
-				`${claimRoot}'s containers from its last run are still standing, under the project name its claim holds.`,
-				[stop],
-			);
-		}
+	const { live, held } = await findCheckoutRuns(root);
+	const stop = `Stop it first: \`buncargo stop --root ${root}\`.`;
+	if (live.length > 0) {
+		throw new CliError(
+			`${root} is running (pid ${live.map((run) => run.pid).join(", ")}), so its claims are in use.`,
+			[stop],
+		);
+	}
+	if (held.length > 0) {
+		throw new CliError(
+			`${root}'s containers from its last run are still standing, under the project name its claim holds.`,
+			[stop],
+		);
 	}
 
 	log.line(`Claims of ${root}:`);
@@ -263,15 +249,8 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 }
 
 /**
- * `buncargo ports release --idle=<duration>`: free the blocks of every
- * checkout not started for that long that has no run and no containers, the
- * ones a full range would reclaim first, the same way: each claim is marked
- * reclaimed and stays, so its checkout keeps its project name and its
- * volumes stay known to `prune`.
- *
- * A deleted checkout's claim is not among them: allocation already ignores
- * it, and it is the sweep's record of its volumes. A claim a run used
- * between the listing and the confirmation keeps its block.
+ * `ports release --idle`: free the blocks of idle checkouts. A deleted
+ * checkout's claim is left out: it is the sweep's record of its volumes.
  */
 async function releaseIdleClaims(
 	idleFor: { ms: number; label: string },
@@ -323,8 +302,7 @@ async function releaseIdleClaims(
 const showCommand = defineCommand({
 	spec: {
 		name: "ports",
-		summary:
-			"Show this checkout's ports and every claim; pin one, or release a stale one",
+		summary: "Show this checkout's ports and every claim",
 		flags: {},
 	},
 	exits: BASE_EXITS,
@@ -370,6 +348,10 @@ const releaseCommand = defineCommand({
 				value: "<duration>",
 				description:
 					"Free the blocks of checkouts idle longer than this (7d, 12h; a bare number is days) with no run and no containers; each keeps its project name. Deleted checkouts' claims are left to the sweep",
+				validate: (value: string) =>
+					parseIdleDuration(value) === undefined
+						? `--idle takes a duration such as 7d, 12h or 30m (a bare number is days): got "${value}".`
+						: undefined,
 			},
 			yes: {
 				kind: "boolean",
@@ -395,22 +377,18 @@ const releaseCommand = defineCommand({
 	},
 	run: ({ values: { root, idle, yes } }) => {
 		const idleFor = idle === undefined ? undefined : parseIdleDuration(idle);
-		const problems: string[] = [];
-		if ((root === undefined) === (idle === undefined)) {
-			problems.push(
+		if (root !== undefined && idleFor === undefined) {
+			return releaseClaims(resolve(root), yes);
+		}
+		if (root === undefined && idleFor !== undefined) {
+			return releaseIdleClaims(idleFor, yes);
+		}
+		throw argumentsError(
+			[
 				"ports release needs either the checkout (--root <path>) or an idle time (--idle=7d).",
-			);
-		}
-		if (idle !== undefined && idleFor === undefined) {
-			problems.push(
-				`--idle takes a duration such as 7d, 12h or 30m (a bare number is days): got "${idle}".`,
-			);
-		}
-		if (problems.length > 0) throw argumentsError(problems, "ports release");
-
-		if (root !== undefined) return releaseClaims(resolve(root), yes);
-		if (idleFor !== undefined) return releaseIdleClaims(idleFor, yes);
-		return 0;
+			],
+			"ports release",
+		);
 	},
 });
 

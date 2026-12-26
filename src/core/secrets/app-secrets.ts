@@ -10,37 +10,30 @@ import {
 } from "./fetch";
 import {
 	collectScopes,
+	formatMissingRequiredSecrets,
 	type InfisicalScope,
+	missingRequiredSecrets,
 	resolveScopes,
 	scopeKey,
 } from "./scope";
 
 /**
- * Fetch every scope the selected apps name and return each app's own values.
- *
- * Layered scopes on an app are fetched in parallel (deduplicated per folder)
- * and merged strictly in declared order so later scopes override earlier ones.
- *
- * Lowest precedence: keys the developer already exported are dropped here, and
- * the caller layers the computed env on top. Each scope prints one line naming
- * the keys it injects, never a value. A failed scope warns once and yields
- * nothing, leaving the fetch to that app's own loader; a missing or expired
- * session throws instead.
+ * Fetch every scope the selected apps name and return each app's own values,
+ * layered in declared order, without the keys the developer already exported.
+ * A failed scope warns and yields nothing; a missing or expired session throws.
  */
 export async function loadAppSecrets(
 	apps: Record<string, SecretsHolder>,
 	options: {
 		signal?: AbortSignal;
-		env?: NodeJS.ProcessEnv;
 		onWait?: (ms: number) => void;
 	} = {},
 ): Promise<Record<string, Record<string, string>>> {
-	const env = options.env ?? process.env;
 	// An app that declared nothing is not opted in, whatever the defaults say.
 	const readers = Object.entries(apps).flatMap(([name, app]) =>
 		app.secrets ? [[name, app.secrets] as const] : [],
 	);
-	const scopes = collectScopes(readers, undefined, env);
+	const scopes = collectScopes(readers, undefined);
 	if (scopes.length === 0) return {};
 
 	const elapsed = startTimer();
@@ -50,10 +43,9 @@ export async function loadAppSecrets(
 			scopes.map(({ scope }) => scope),
 			{
 				signal: options.signal,
-				env,
 				onFetched: (scope, fetched, index) => {
-					const kept = withoutExported(fetched, env);
-					reportInjected(scope, scopes[index].usedBy, Object.keys(kept), env);
+					const kept = withoutExported(fetched);
+					reportInjected(scope, scopes[index].usedBy, Object.keys(kept));
 					return kept;
 				},
 				warning: (error, index) =>
@@ -69,12 +61,31 @@ export async function loadAppSecrets(
 
 	const values: Record<string, Record<string, string>> = {};
 	for (const [name, secrets] of readers) {
-		const own = resolveScopes(secrets, undefined, env);
+		const own = resolveScopes(secrets, undefined);
 		if (own.length === 0) continue;
 		const inOrder = own.map((scope) => fetchedByScope.get(scopeKey(scope)));
 		values[name] = Object.assign({}, ...inOrder);
 	}
 	return values;
+}
+
+/**
+ * Refuse with one error that names every missing required key per app. A key
+ * the shell or `appEnv` sets counts as present.
+ */
+export function assertRequiredSecrets(
+	apps: Record<string, SecretsHolder>,
+	secretsOf: (name: string) => Record<string, string> | undefined,
+	appEnv: (name: string) => Record<string, string>,
+): void {
+	const missing = missingRequiredSecrets(apps, (name) => ({
+		...process.env,
+		...secretsOf(name),
+		...appEnv(name),
+	}));
+	if (Object.keys(missing).length > 0) {
+		throw new Error(formatMissingRequiredSecrets(missing));
+	}
 }
 
 /**
@@ -86,7 +97,6 @@ export async function fetchEachScope(
 	scopes: readonly InfisicalScope[],
 	options: {
 		signal?: AbortSignal;
-		env?: NodeJS.ProcessEnv;
 		onFetched?: (
 			scope: InfisicalScope,
 			fetched: Record<string, string>,
@@ -95,15 +105,15 @@ export async function fetchEachScope(
 		warning: (error: unknown, index: number) => string;
 	},
 ): Promise<Record<string, string>[]> {
-	const { signal, env } = options;
+	const { signal } = options;
 	return Promise.all(
 		scopes.map(async (scope, index) => {
 			try {
-				const fetched = await fetchScopeSecrets(scope, { signal, env });
+				const fetched = await fetchScopeSecrets(scope, { signal });
 				return options.onFetched?.(scope, fetched, index) ?? fetched;
 			} catch (error) {
 				signal?.throwIfAborted();
-				if (stopsTheRun(error, env)) throw error;
+				if (stopsTheRun(error)) throw error;
 				warnSecretsOnce(scope, options.warning(error, index));
 				return {};
 			}
@@ -112,24 +122,20 @@ export async function fetchEachScope(
 }
 
 /**
- * One line per scope naming what it injects. A key added to the shared
- * Infisical environment reaches every checkout on its next start, and this
- * line is where that shows. A non-`dev` environment the shell picked
- * (`SECRETS_ENV=prod` left over from a deploy) is a warning: a local stack is
- * about to run with that environment's keys.
+ * One line per scope naming the keys it injects, never a value. A non-`dev`
+ * environment the shell picked (`SECRETS_ENV=prod` left over from a deploy) is
+ * a warning: a local stack is about to run with that environment's keys.
  */
 function reportInjected(
 	scope: InfisicalScope,
 	usedBy: readonly string[],
 	keys: readonly string[],
-	env: NodeJS.ProcessEnv,
 ): void {
 	const names = keys.length > 0 ? [...keys].sort().join(", ") : "no keys";
 	const path = scope.path === "/" ? "" : scope.path;
 	const from = `${scope.projectId} ${scope.environment}${path}`;
 	const fromShell =
-		scope.environment !== "dev" &&
-		secretsEnvironment(env) === scope.environment;
+		scope.environment !== "dev" && secretsEnvironment() === scope.environment;
 	reportScopeOnce(
 		scope,
 		fromShell
@@ -140,37 +146,10 @@ function reportInjected(
 }
 
 /** The developer's own exports outrank the project's. */
-function withoutExported(
+export function withoutExported(
 	values: Record<string, string>,
-	env: NodeJS.ProcessEnv,
 ): Record<string, string> {
 	return Object.fromEntries(
-		Object.entries(values).filter(([name]) => env[name] === undefined),
+		Object.entries(values).filter(([name]) => process.env[name] === undefined),
 	);
-}
-
-/**
- * Every secret in one scope, for something that runs one command with one
- * scope (migrations, seed, `exec`, tasks). Uses the same authentication and
- * per-scope cache as app processes.
- * Throws when the fetch fails.
- */
-export async function loadScopeSecrets(
-	scope: InfisicalScope,
-	options: {
-		signal?: AbortSignal;
-		env?: NodeJS.ProcessEnv;
-		onWait?: (ms: number) => void;
-	} = {},
-): Promise<Record<string, string>> {
-	const env = options.env ?? process.env;
-	const elapsed = startTimer();
-	try {
-		return withoutExported(
-			await fetchScopeSecrets(scope, { signal: options.signal, env }),
-			env,
-		);
-	} finally {
-		options.onWait?.(elapsed());
-	}
 }

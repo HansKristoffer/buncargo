@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { format } from "node:util";
-import type { IBuffer, IMarker } from "@xterm/headless";
+import type { IMarker } from "@xterm/headless";
 import { clamp, getErrorMessage, mapValues, pick, typedSwitch } from "hanzio";
 import { pc } from "../../core/colors";
 import { openUrl } from "../../core/open-url";
@@ -18,6 +18,7 @@ import {
 	type OutputLine,
 	type RunOutput,
 } from "../../core/process/run-output";
+import { holdInterrupt } from "../../core/process/run-signals";
 import { splitCommandLine } from "../../core/shell-quote";
 import { colorizeName, formatHyperlink } from "../../core/style";
 import { startWhenBound } from "../dev-late-start";
@@ -106,15 +107,11 @@ const MESSAGE_TTL_MS = 3_000;
 const OVERVIEW_LINES = 10_000;
 /** Slack before trimming Overview lines, avoiding O(N) `shift()` per line. */
 const OVERVIEW_TRIM_SLACK = 500;
-/** A plain tail can contain very long lines. Search those in full without retaining a second copy. */
-const MAX_CACHED_ROW_CHARS = 2048;
 /**
- * Leaving interact mode: Esc on its own, or Ctrl-] (what Turborepo and telnet
- * use, but out of reach on layouts where `]` needs Option). Arrow keys, Alt
- * combinations and mouse reports start with the same byte as Esc, so input is
- * read as keys rather than chunks: a sequence cut off at the end of a chunk
- * waits for the rest, and an Esc nothing follows within `ESC_WAIT_MS` is the
- * Esc key. The price: an app cannot be sent a bare Esc.
+ * Leaving interact mode: Esc, or Ctrl-] (out of reach on layouts where `]`
+ * needs Option). Arrows, Alt keys and mouse reports start with Esc's byte too,
+ * so only an Esc nothing follows within `ESC_WAIT_MS` is the key. The price:
+ * an app cannot be sent a bare Esc.
  */
 const ESC = "\u001b";
 const LEAVE = "\u001d";
@@ -122,10 +119,7 @@ const ESC_WAIT_MS = 30;
 
 type Motion = "up" | "down" | "pgup" | "pgdn" | "home" | "end";
 
-/**
- * Keys that move in every list and pane, before an app's own actions: the
- * arrows, `k`/`j`, and the escape sequences each terminal sends for them.
- */
+/** Keys that move in every list and pane, before an app's own actions. */
 const MOTION_KEYS = new Map<string, Motion>([
 	["\u001b[A", "up"],
 	["k", "up"],
@@ -141,10 +135,7 @@ const MOTION_KEYS = new Map<string, Motion>([
 	["\u001b[4~", "end"],
 ]);
 
-/**
- * The info overlay's further motions. A pane scrolls half a page on Ctrl-U
- * and Ctrl-D too, but reads `g`/`G` only after the app's own actions.
- */
+/** The info overlay's further motions; a pane reads `g`/`G` only after the app's own actions. */
 const INFO_MOTION_KEYS = new Map<string, Motion>([
 	["\u0015", "pgup"],
 	["\u0004", "pgdn"],
@@ -153,10 +144,8 @@ const INFO_MOTION_KEYS = new Map<string, Motion>([
 ]);
 
 /**
- * Mouse reporting (SGR encoding, with drags): the wheel scrolls the pane, a
- * click selects in the sidebar, and a drag in the pane selects text, which
- * the TUI copies itself, the way tmux does: the terminal cannot select while
- * it reports the mouse (Option- or Shift-drag still selects natively).
+ * Mouse reporting (SGR encoding, with drags). The terminal cannot select while
+ * it reports the mouse, so the TUI selects and copies itself.
  */
 const MOUSE_ON = "\u001b[?1000h\u001b[?1002h\u001b[?1006h";
 const MOUSE_OFF = "\u001b[?1000l\u001b[?1002l\u001b[?1006l";
@@ -179,10 +168,10 @@ const PARTIAL = /\u001b(?:\[[\x30-\x3f]*[\x20-\x2f]*|O)?$/;
 const MOUSE = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/;
 
 /**
- * One end of a selection, held by what it points at rather than where that
- * is now: an Overview line, a marker on the app's buffer row (the alternate
- * screen has no scrollback and takes no markers, so there it is the row), or
- * for an app without a terminal the line's number (`RunOutput.tailStart`).
+ * One end of a selection, held by what it points at rather than where that is
+ * now: an Overview line, a marker on the app's buffer row (the row itself on
+ * the alternate screen, which takes no markers), or without a terminal the
+ * line's number (`RunOutput.tailStart`).
  */
 interface SelectionEnd {
 	col: number;
@@ -190,104 +179,6 @@ interface SelectionEnd {
 	marker?: IMarker;
 	row?: number;
 	tailLine?: number;
-}
-
-interface SearchSnapshot {
-	app: string;
-	source: IBuffer | readonly string[];
-	rows: (string | undefined)[];
-	/** Size of the old scrollback or plain tail, before new output. */
-	length: number;
-	/** The last scrollback row. Rows on screen can be redrawn in place. */
-	marker?: IMarker;
-	changes: number;
-}
-
-/** Reuse only rows known to have survived since the previous search. */
-function survivingRows(
-	snapshot: SearchSnapshot | undefined,
-	source: SearchSnapshot["source"],
-): SearchSnapshot["rows"] {
-	if (!snapshot || snapshot.source !== source) return [];
-	const { length, marker, rows } = snapshot;
-	if ("getLine" in source) {
-		if (!marker || marker.isDisposed) return [];
-		const trimmed = length - (marker.line + 1);
-		return rows.slice(trimmed, length);
-	}
-
-	// Each non-event line appends one row, shifting the full tail in place.
-	const trimmed = length + snapshot.changes - source.length;
-	return rows.slice(trimmed);
-}
-
-type SigintListener = (signal: "SIGINT") => void;
-
-/**
- * Route SIGINT to `onInterrupt` alone until the returned release, which puts
- * the process's own listeners back. The pager gets the terminal in cooked
- * mode, so Ctrl-C there signals this whole process group: without this it
- * would end the run instead of closing the pager. Bun signals the listeners
- * directly, so they have to be moved aside rather than filtered.
- */
-function holdInterrupts(onInterrupt: () => void): () => void {
-	// Each held listener, and whether it was added with `once`.
-	const held = new Map<SigintListener, boolean>(
-		process.listeners("SIGINT").map((listener) => [listener, false]),
-	);
-	process.removeAllListeners("SIGINT");
-	process.on("SIGINT", onInterrupt);
-	const real = {
-		on: process.on,
-		addListener: process.addListener,
-		prependListener: process.prependListener,
-		once: process.once,
-		prependOnceListener: process.prependOnceListener,
-		off: process.off,
-		removeListener: process.removeListener,
-	};
-	// A listener added meanwhile is held too: it would otherwise fire on the
-	// Ctrl-C that closes the pager.
-	const hold = (method: keyof typeof real, once: boolean) =>
-		function (
-			this: NodeJS.Process,
-			event: string | symbol,
-			listener: SigintListener,
-		) {
-			if (event !== "SIGINT") return real[method].call(this, event, listener);
-			held.set(listener, once);
-			return this;
-		} as typeof process.on;
-	// A listener its owner removes meanwhile (the run ended while the pager
-	// was open) is not put back: removing one that is held aside would
-	// otherwise do nothing, and the release would revive it.
-	const forget = function (
-		this: NodeJS.Process,
-		event: string | symbol,
-		listener: SigintListener,
-	) {
-		if (event === "SIGINT") held.delete(listener);
-		return real.removeListener.call(this, event, listener);
-	} as typeof process.removeListener;
-	Object.assign(process, {
-		on: hold("on", false),
-		addListener: hold("addListener", false),
-		prependListener: hold("prependListener", false),
-		once: hold("once", true),
-		prependOnceListener: hold("prependOnceListener", true),
-		off: forget,
-		removeListener: forget,
-	});
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		Object.assign(process, real);
-		process.off("SIGINT", onInterrupt);
-		for (const [listener, once] of held)
-			if (once) process.once("SIGINT", listener);
-			else process.on("SIGINT", listener);
-	};
 }
 
 /**
@@ -333,12 +224,10 @@ export class RunTui {
 	private searchQuery = "";
 	private searchMatchRows: number[] = [];
 	private searchMatchCursor = -1;
-	/** Lowercase rows of just the app being searched. */
-	private searchSnapshot?: SearchSnapshot;
+	/** The query was edited since the app's pane was last scanned for it. */
+	private searchEdited = false;
 	/** Text selected in a pane, in display columns. */
 	private selection?: {
-		/** The app whose pane it is in; undefined for the Overview. */
-		pane: string | undefined;
 		/** The app buffer it was made in: a switch to the other one ends it. */
 		buffer?: string;
 		anchor: SelectionEnd;
@@ -367,15 +256,13 @@ export class RunTui {
 	private errorMatched = new WeakSet<OutputLine>();
 	private filteredOverviewCache?: OutputLine[];
 	private frame: string[] = [];
-	private dirty = true;
 	private timer?: ReturnType<typeof setTimeout>;
 	private lastRender = 0;
 	private active = false;
 	/** Set while `$PAGER` has the terminal: nothing is drawn, no key is read. */
 	private pager?: Bun.Subprocess;
-	/** Gives back what the pager held: the run's own SIGINT listeners, and the merged log. */
+	/** Gives back what the pager held: Ctrl-C, and the merged log. */
 	private releasePager?: () => void;
-	private writeDisposables: Array<{ dispose(): void }> = [];
 	private unsubscribe?: () => void;
 	private restoreOutput?: () => void;
 	private readonly stdin: NodeJS.ReadStream;
@@ -393,15 +280,11 @@ export class RunTui {
 		this.repaint();
 	};
 	/**
-	 * A crash gives the terminal back before Bun prints the error, or leaving
-	 * the alternate screen at exit would erase it. A rejection has no monitor
-	 * event: restore, then rethrow, so it still prints and exits 1.
+	 * A crash gives the terminal back at once: leaving the alternate screen at
+	 * exit would erase the error. Reporting it and ending the run is the run's
+	 * own crash handler's job (`run-cli.ts`).
 	 */
 	private readonly onExit = () => this.stop();
-	private readonly onRejection = (reason: unknown) => {
-		this.stop();
-		throw reason;
-	};
 
 	constructor(private readonly options: RunTuiOptions) {
 		this.stdin = options.stdin;
@@ -478,39 +361,17 @@ export class RunTui {
 		};
 	}
 
-	private forgetSearchRows(app?: string): void {
-		if (app !== undefined && this.searchSnapshot?.app !== app) return;
-		this.searchSnapshot?.marker?.dispose();
-		this.searchSnapshot = undefined;
-	}
-
-	private noteSearchOutput(app: string): void {
-		if (this.searchSnapshot?.app === app) this.searchSnapshot.changes++;
-	}
-
 	private hookScreen(name: string, screen: AppScreen): void {
-		this.writeDisposables.push(
-			screen.term.onResize(() => this.forgetSearchRows(name)),
-			screen.term.buffer.onBufferChange(() => this.forgetSearchRows(name)),
-			screen.term.onWriteParsed(() => {
-				this.noteSearchOutput(name);
-				this.invalidatePane(name);
-			}),
-		);
+		screen.term.onWriteParsed(() => this.invalidatePane(name));
 	}
 
 	start(): void {
-		// Twice would subscribe twice, and capture the captured writes as the
-		// terminal's own.
-		if (this.active) return;
-
 		const { output } = this.options;
 		output.screenSize = () => this.paneSize();
 		for (const [name, screen] of output.screens) this.hookScreen(name, screen);
 
 		this.unsubscribe = output.subscribe({
 			line: (line) => {
-				if (!line.event) this.noteSearchOutput(line.app);
 				// Overview renders `line.text`, never `line.raw`: dropping `raw`
 				// roughly halves the memory the buffered lines hold.
 				const stored = line.raw ? { ...line, raw: "" } : line;
@@ -555,7 +416,6 @@ export class RunTui {
 			state: () => this.refresh(),
 			capture: () => this.refresh(),
 			screen: (name, screen) => {
-				this.forgetSearchRows(name);
 				this.hookScreen(name, screen);
 				this.invalidatePane(name);
 			},
@@ -571,7 +431,7 @@ export class RunTui {
 
 		process.on("exit", this.onExit);
 		process.on("uncaughtExceptionMonitor", this.onExit);
-		process.on("unhandledRejection", this.onRejection);
+		process.on("unhandledRejection", this.onExit);
 		this.invalidate();
 	}
 
@@ -583,7 +443,6 @@ export class RunTui {
 		this.pager?.kill();
 		this.releasePager?.();
 		clearTimeout(this.timer);
-		this.timer = undefined;
 		clearTimeout(this.escTimer);
 		clearTimeout(this.messageTimer);
 		clearTimeout(this.resizeTimer);
@@ -591,22 +450,12 @@ export class RunTui {
 
 		// Apps restarted from here on have no pane to be sized to.
 		this.options.output.screenSize = defaultScreenSize;
-		for (const anchor of this.anchors.values()) anchor.dispose();
-		this.anchors.clear();
-		for (const disposable of this.writeDisposables) disposable.dispose();
-		this.writeDisposables = [];
-		this.forgetSearchRows();
-		this.clearSelection();
-		this.lines = [];
-		this.errorFilters.clear();
-		this.filteredOverviewCache = undefined;
-		this.frame = [];
 
 		this.stdin.off("data", this.onInput);
 		this.stdout.off("resize", this.onResize);
 		process.off("exit", this.onExit);
 		process.off("uncaughtExceptionMonitor", this.onExit);
-		process.off("unhandledRejection", this.onRejection);
+		process.off("unhandledRejection", this.onExit);
 
 		this.restoreTerminal();
 		this.restoreOutput?.();
@@ -735,10 +584,7 @@ export class RunTui {
 		const { cols } = this.size();
 		if (this.sidebarHidden || cols < SIDEBAR_MIN + 21) return 0;
 
-		const longest = Math.max(
-			0,
-			...this.options.apps.map((name) => name.length),
-		);
+		const longest = Math.max(...this.options.apps.map((name) => name.length));
 		const min = this.options.notice ? 24 : SIDEBAR_MIN;
 		return Math.min(clamp(longest + 14, min, SIDEBAR_MAX), cols - 21);
 	}
@@ -775,7 +621,6 @@ export class RunTui {
 	}
 
 	private invalidate(): void {
-		this.dirty = true;
 		if (!this.active || this.pager || this.timer) return;
 
 		const wait = Math.max(0, FRAME_MS - (performance.now() - this.lastRender));
@@ -856,6 +701,7 @@ export class RunTui {
 		}
 
 		send();
+		this.applySearch();
 		this.invalidate();
 	}
 
@@ -913,6 +759,7 @@ export class RunTui {
 			search: ({ previousScroll }) => {
 				if (key === "\r") {
 					this.mode = { kind: "navigate" };
+					this.applySearch();
 				} else if (key === ESC || key === "\u0003") {
 					this.mode = { kind: "navigate" };
 					this.clearSearch();
@@ -1232,7 +1079,7 @@ export class RunTui {
 	}
 
 	private clearAppMatches(): void {
-		this.forgetSearchRows();
+		this.searchEdited = false;
 		this.searchMatchRows = [];
 		this.searchMatchCursor = -1;
 	}
@@ -1246,45 +1093,29 @@ export class RunTui {
 	private updateSearch(query: string, app: string | undefined): void {
 		this.searchQuery = query;
 		this.filteredOverviewCache = undefined;
-		if (app) this.refreshAppSearch(app, true);
+		if (app) this.searchEdited = true;
 		else this.scrollTo(undefined, 0);
 	}
 
-	private matchingAppRows(app: string): number[] {
-		const term = this.screenOf(app)?.term;
-		const buffer = term?.buffer.active;
-		const source = buffer ?? this.options.output.tail(app);
-		if (this.searchSnapshot?.source !== source || this.searchSnapshot.changes) {
-			const rows = survivingRows(this.searchSnapshot, source);
-			this.forgetSearchRows();
-			const hasHistory = buffer?.type === "normal" && buffer.baseY > 0;
-			this.searchSnapshot = {
-				app,
-				source,
-				rows,
-				length: buffer?.baseY ?? source.length,
-				marker: hasHistory
-					? term?.registerMarker(-buffer.cursorY - 1)
-					: undefined,
-				changes: 0,
-			};
-		}
+	/** Scan the app's pane once per input chunk: once per pasted character would stall. */
+	private applySearch(): void {
+		const app = this.selectedApp();
+		if (!this.searchEdited || !app) return;
+		this.searchEdited = false;
+		this.refreshAppSearch(app, true);
+	}
 
-		// Translating and lowercasing the whole scrollback on every key stalls a paste.
-		const { rows } = this.searchSnapshot;
+	private matchingAppRows(app: string): number[] {
+		const buffer = this.screenOf(app)?.term.buffer.active;
+		const tail = this.options.output.tail(app);
 		const needle = this.searchQuery.toLowerCase();
 		const matches: number[] = [];
-		for (let row = 0; row < source.length; row++) {
-			let text = rows[row];
-			if (text === undefined) {
-				const raw =
-					"getLine" in source
-						? (source.getLine(row)?.translateToString(true) ?? "")
-						: source[row];
-				text = raw.toLowerCase();
-				if (text.length <= MAX_CACHED_ROW_CHARS) rows[row] = text;
-			}
-			if (text.includes(needle)) matches.push(row);
+		const count = buffer?.length ?? tail.length;
+		for (let row = 0; row < count; row++) {
+			const text = buffer
+				? (buffer.getLine(row)?.translateToString(true) ?? "")
+				: tail[row];
+			if (text.toLowerCase().includes(needle)) matches.push(row);
 		}
 		return matches;
 	}
@@ -1366,7 +1197,6 @@ export class RunTui {
 			const app = this.selectedApp();
 			if (end) {
 				this.selection = {
-					pane: app,
 					buffer: this.screenOf(app)?.term.buffer.active.type,
 					anchor: end,
 					head: end,
@@ -1628,9 +1458,7 @@ export class RunTui {
 
 	/**
 	 * Scroll `app`'s pane, or the Overview, to `lines` back. An app's pane is
-	 * held by a marker on its top row, so it stays on the same text while the
-	 * app prints; the Overview's lines are counted as they arrive instead
-	 * (`start()`).
+	 * held by a marker; the others count lines as they arrive (`start()`).
 	 */
 	private scrollTo(app: string | undefined, lines: number): void {
 		this.anchors.get(app)?.dispose();
@@ -1647,9 +1475,8 @@ export class RunTui {
 	}
 
 	/**
-	 * Open `target` here or, with no browser on this machine (a remote
-	 * server), copy it instead: over OSC 52 it reaches the clipboard of the
-	 * machine the terminal is on, where the browser is.
+	 * Open `target`, or copy it when this machine (a remote server) has no
+	 * browser: OSC 52 reaches the clipboard of the machine the terminal is on.
 	 */
 	private open(target: string): void {
 		if ((this.options.open ?? openUrl)(target)) {
@@ -1719,7 +1546,7 @@ export class RunTui {
 		this.stdin.pause();
 		this.restoreTerminal();
 
-		const releaseInterrupts = holdInterrupts(() => this.pager?.kill());
+		const releaseInterrupts = holdInterrupt(() => this.pager?.kill());
 		this.releasePager = () => {
 			releaseInterrupts();
 			try {
@@ -1794,9 +1621,8 @@ export class RunTui {
 	}
 
 	private render(): void {
-		if (!this.active || this.pager || !this.dirty) return;
+		if (!this.active || this.pager) return;
 
-		this.dirty = false;
 		this.lastRender = performance.now();
 
 		const { cols, rows } = this.size();
@@ -1910,14 +1736,12 @@ export class RunTui {
 		return this.highlight(rows, pane.cols, rowMap);
 	}
 
-	/** The pane's rows with the selection, if it is in this pane, reversed. */
+	/** The pane's rows with the selection reversed. */
 	private highlight(
 		rows: string[],
 		width: number,
 		rowMap: readonly (RowMap | undefined)[],
 	): string[] {
-		if (this.selection?.pane !== this.selectedApp()) return rows;
-
 		const range = this.orderedSelection();
 		if (!range) return rows;
 

@@ -12,25 +12,16 @@ Local development environments are fragile: hand-written compose files, scattere
 
 ## Key features
 
-- **Single config file**: services, apps, ports, URLs, migrations, hooks
-- **Auto-generated Docker Compose**: stamped with `buncargo.*` labels
-- **Port allocation**: hash of `projectPrefix` + worktree, then probe and claim the block in `~/.buncargo/offsets.json`
-- **Built-in presets**: Postgres, Redis, ClickHouse
-- **Dev server orchestration**: reuse healthy apps, kill own orphans, fail on foreign port owners
-- **Terminal UI**: the default in a terminal (`--no-tui` for prefixed lines): every app in its own terminal pane, full-screen apps (Shopify CLI, Expo) render natively, an Overview interleaves the rest; apps `--apps` or the profile left out are listed `off`, and `r` starts one in the running run
-- **Non-essential apps and logs**: `essential: false` apps stop without ending the run (`r` restarts); every run's output in `.buncargo/logs`, read with `buncargo logs`
-- **Phased public tunnels**: start backend, wait for health, open tunnels, then start apps that need `*_PUBLIC_URL`
-- **Checkout files**: gitignored `.env.local` files reach every worktree and clone from one copy per machine, without overwriting local edits (`buncargo files`)
-- **Cross-repo linking**: each repository keeps its own `dev.config.ts`, port block and Git worktrees, and reads another running repo's live URLs, ports and exported non-secret env (`links`, `exportEnv`, `buncargo links pin`, plus `lookupRunningApp` / `lookupRunningService`)
-- **Profiles**: `buncargo dev --profile=<name>` swaps the app selection (`apps: "all"` lifts a `default` limit), env, secrets, links, egress guard, tasks and integration options (`integrations: { firebase: { emulators: [...] } }`) without a `dev:*` script per combination
-- **Reactive codegen tasks**: finite one-shot tasks (`tasks.<name>` with `onAppReady` or `watch`) automatically regenerate clients when local servers boot/restart or watched files change, without killing the dev session on failure
-- **Prisma integration** (7 and 8): `bunx buncargo prisma` with the right `DATABASE_URL`, and `buncargo predeploy` to migrate and seed before a deploy
-- **Egress guard**: `egressGuard` puts guarded apps and tasks behind a loopback proxy that blocks outside hosts not on its allowlist, so dev credentials cannot reach an outside API by accident. It works through the proxy variables only: a client that opens its own connections (its own undici `Pool`, as `@elastic/transport` does) goes around it, so keep such credentials out of guarded runs (an Infisical scope's `exclude`). See [egress guard](docs/reference.md#egress-guard)
-- **Named HTTPS URLs**: opt-in `https://api.myapp.localhost` via a shared loopback proxy (mkcert + `:443`), or on a remote machine `https://<machine>.ts.net:<port>` through Tailscale Serve with `BUNCARGO_HOSTS=tailscale`
-- **Watchdog**: one sweeper per machine removes containers once their run has ended, their checkout is deleted, or they are left stopped
-- **Run registry + menu bar app**: every active run in `~/.buncargo/runs.json`, surfaced by `buncargo runs` and BuncargoBar
-- **Engine checks**: optional `buncargo/engine-checks` subpath for import-graph (`import type` + dynamic `import()`) and TypeScript AST checks (`no-unlisted-cast`, `no-default-switch`, `capability-owner`, `brand-owner`) wired via `check.gates`. See [engine checks](docs/reference.md#engine-checks)
-- **Works under AI agents**: `dev --detach` returns once the apps are up, `wait`, `logs`, `status --json`, `env --get DATABASE_URL` and `sql` answer what agents otherwise dig out of logs and `docker ps`; `buncargo help agents` is their guide
+- **One config file**: services, apps, ports, URLs, migrations, [hooks](docs/reference.md#devhooks-and-hookcontext) and [profiles](docs/reference.md#checks-tasks-and-profiles)
+- **Isolated checkouts**: every worktree gets its own [ports](docs/reference.md#ports-and-isolation), containers and volumes from generated Docker Compose
+- **Supervised dev servers**: started in [order](docs/reference.md#startup-order), healthy ones reused, each in its own pane of a [terminal UI](docs/reference.md#output-the-tui-and-stream-mode)
+- **Named HTTPS URLs**: opt-in [`https://api.myapp.localhost`](docs/reference.md#named-local-urls), or `https://<machine>.ts.net:<port>` through Tailscale
+- **[Public tunnels](docs/reference.md#public-tunnels)**: opened once the backend is healthy, before the apps that need `*_PUBLIC_URL`
+- **Codegen and database steps**: [tasks](docs/reference.md#checks-tasks-and-profiles) that rerun when a server boots or a file changes, [Prisma 7 and 8](docs/reference.md#prisma-7-and-prisma-8), and `buncargo predeploy`
+- **[Cross-repo links](docs/reference.md#cross-repo-linking)** to another running repo's URLs and ports, and [checkout files](docs/reference.md#checkout-files) (`.env.local`) copied to every worktree
+- **[Egress guard](docs/reference.md#egress-guard)**: a proxy that blocks outside hosts not on its allowlist. It works through the proxy variables only: a client that opens its own connections goes around it
+- **Cleanup**: a [watchdog](docs/reference.md#watchdog) removes the containers of ended runs and deleted checkouts; `buncargo runs` and [BuncargoBar](docs/reference.md#buncargobar) show what is running
+- **[Engine checks](docs/reference.md#engine-checks)**: optional import-graph and TypeScript AST gates
 
 Buncargo requires Bun 1.4.4 or newer on macOS or Linux (WSL on Windows).
 
@@ -43,7 +34,6 @@ bun add -d buncargo
 ```
 
 ### 2. Create `dev.config.ts`
-
 
 ```typescript
 import { defineDevConfig, service } from "buncargo";
@@ -59,6 +49,7 @@ export default defineDevConfig({
 			port: 3000,
 			devCommand: "bun run dev",
 			cwd: "apps/backend",
+			healthEndpoint: "/health",
 			requiredServices: ["postgres", "redis"],
 			envVars: (_ports, urls) => ({
 				API_BASE_URL: urls.api,
@@ -76,6 +67,8 @@ export default defineDevConfig({
 	},
 });
 ```
+
+`apps` is optional: with `services` alone, buncargo only runs the containers.
 
 ### 3. Add scripts
 
@@ -100,40 +93,6 @@ bun run dev
 
 ## Starter recipes
 
-### Minimal single service
-
-```typescript
-import { defineDevConfig, service } from "buncargo";
-
-export default defineDevConfig({
-	projectPrefix: "myapp",
-	services: {
-		postgres: service.postgres({ database: "myapp" }),
-	},
-});
-```
-
-### Monorepo API + Vite
-
-```typescript
-apps: {
-	api: {
-		port: 3000,
-		devCommand: "bun run dev",
-		cwd: "apps/api",
-		healthEndpoint: "/health",
-		requiredServices: ["postgres"],
-	},
-	web: {
-		port: 5173,
-		devCommand: "bun run dev",
-		cwd: "apps/web",
-		requiredApps: ["api"],
-		envVars: (_ports, urls) => ({ VITE_API_URL: urls.api }),
-	},
-}
-```
-
 ### API + Vite + Expo with tunnels
 
 ```typescript
@@ -151,7 +110,7 @@ expoApp: {
 		// belongs on the Expo app. The LAN IP works in the simulator and on a
 		// phone on the same network.
 		EXPO_PUBLIC_API_URL: `http://${localIp}:${ports.api}`,
-		...(publicUrls.expoApp ? { EXPO_PACKAGER_PROXY_URL: publicUrls.expoApp } : {}),
+		EXPO_PACKAGER_PROXY_URL: publicUrls.expoApp,
 	}),
 }
 ```
@@ -238,25 +197,7 @@ export default withBuncargo({});
 
 ### Built-in service helpers
 
-All of `service.postgres()`, `redis()`, `clickhouse()`, `mailpit()`, `typesense()`, `minio()` accept `port`, `expose`, `healthCheck`, `serviceName`, and `docker`. Beyond that each takes only what it honors: `database` / `user` / `password` on `postgres` and `clickhouse` (their URLs carry credentials), `secondaryPort` on `clickhouse` and `mailpit`, `apiKey` on `typesense`, `user` / `password` / `buckets` on `minio` (the root credentials, `minioadmin` by default, also given to the apps as `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD` beside `MINIO_URL`, and optional buckets created idempotently over MinIO's S3 API once it is ready, with an optional anonymous policy `"none" | "download" | "upload" | "public"`). Anything else is a type error. Use `service.custom({ ... })` for a service that needs more.
-
-Health check defaults follow what each image can actually run: `pg_isready` on postgres, `redis-cli` on redis, in-container HTTP on clickhouse, and `tcp` on mailpit, typesense and minio, whose images ship no `wget` or `curl` to probe with. A `tcp` check emits no Compose healthcheck and is polled from the host instead; minio keeps one that bash runs, so a job can wait for it. Passing `buckets: ["app"]` (or `buckets: [{ name: "uploads", policy: "download" }]`) to `service.minio()` creates buckets directly without an extra init container, on both Docker and Apple `container`.
-
-`service.job({ docker })` is a container that runs to completion on every start, for any custom one-shot container init task:
-
-```typescript
-redis: service.redis(),
-redisInit: service.job({
-	docker: {
-		// A digest, not `latest`, so a warm start can skip `compose up`.
-		image: "redis@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-		command: ["redis-cli", "-h", "redis", "CONFIG", "SET", "notify-keyspace-events", "Ex"],
-		depends_on: { redis: { condition: "service_healthy" } },
-	},
-}),
-```
-
-An app lists the job in `requiredServices` to start after it. See [finite jobs](docs/reference.md#portless-containers-and-finite-jobs).
+`service.postgres()`, `redis()`, `clickhouse()`, `mailpit()`, `typesense()` and `minio()` each take the options they honor; anything else is a type error. See [`ServiceConfig`](docs/reference.md#serviceconfig) for the options, and [finite jobs](docs/reference.md#portless-containers-and-finite-jobs) for a container that runs to completion on every start (`service.job()`).
 
 ### Custom service
 

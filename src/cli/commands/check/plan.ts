@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { chunkArray } from "hanzio";
 import { BUILT_IN_CHECK_STEPS } from "../../../config/validation/config-shapes";
@@ -31,9 +31,8 @@ export interface CommandStep {
 	/** Its output is `bun test`'s, so a failure prints the failed tests. */
 	bunTest?: boolean;
 	/**
-	 * False for a step `check` always runs: a gate that says its result
-	 * depends on more than the working tree, and the typecheck, which skips
-	 * the workspaces that already passed itself and says so in its output.
+	 * False for a step `check` always runs: a gate whose result depends on more
+	 * than the working tree, and the typecheck, which reuses per workspace itself.
 	 */
 	reuse?: false;
 }
@@ -103,10 +102,9 @@ export interface CheckRun {
 }
 
 /**
- * The `bun fmt` runs for `check.format`: check only by default, and write in
- * place only when `write` (`--fix` / `--write`) is set. `files` are the ones
- * that still exist. `--no-script` keeps a repo `fmt` script from running
- * instead; the ignore flags let a list hold files bun fmt cannot format.
+ * The `bun fmt` runs for `check.format`. `--no-script` keeps a repo `fmt`
+ * script from running instead; the ignore flags let `files` hold ones bun fmt
+ * cannot format.
  */
 export function formatCommands(
 	format: true | readonly string[],
@@ -138,7 +136,7 @@ export function formatCommands(
  * file (manifest, lockfile, tsconfig, dev config) touches everything, as it
  * does for `typecheck --changed`, unless `rootWide` is false.
  */
-export function touches(
+function touches(
 	files: readonly string[],
 	patterns: readonly string[],
 	mode: CheckMode,
@@ -283,7 +281,7 @@ export function planCheck(
 	if (repo.biome) steps.push(...biomeSteps(files.existing, mode, run.write));
 
 	const checksDocs =
-		config.docs !== false && touches(files.changed, ["**/*.md", "*.md"], mode);
+		config.docs !== false && touches(files.changed, ["**/*.md"], mode);
 	if (checksDocs) {
 		steps.push({
 			kind: "docs",
@@ -355,10 +353,7 @@ export function includesStep(filter: StepFilter, name: string): boolean {
 	);
 }
 
-/**
- * The plan with `--only` and `--skip` applied. The deferred tests belong to
- * the `tests` step and go with it.
- */
+/** The plan with `--only` and `--skip` applied; the deferred tests go with `tests`. */
 export function filterPlan(plan: CheckPlan, filter: StepFilter): CheckPlan {
 	return {
 		steps: plan.steps.filter((step) => includesStep(filter, step.name)),
@@ -366,73 +361,30 @@ export function filterPlan(plan: CheckPlan, filter: StepFilter): CheckPlan {
 	};
 }
 
-// Only group ordinary paths. A source containing glob syntax (e.g. [id])
-// or a dot entry keeps its original, more specific scan.
-const PLAIN_SOURCE = /^(?:[\w@-][\w@. -]*\/)*[\w@-][\w@. -]*$/;
-const TEST_SUFFIX = ".test.{ts,tsx,js,jsx}";
-
-// A glob starting at the root lists every ancestor, even for a literal path.
-// Share those listings across sibling folders. Opening a child by name alone
-// could bypass an unreadable parent or follow a differently spelled path.
-function testDirectory(
+/** The test files in `folder` whose name continues one of `stems`. */
+function testsIn(
 	root: string,
-	directory: string,
-	children: Map<string, Set<string>>,
-) {
-	let current = root;
-	for (const part of directory.split("/")) {
-		if (!part) break;
-		let names = children.get(current);
-		if (!names) {
-			const entries = readdirSync(current, { withFileTypes: true });
-			names = new Set(
-				entries
-					.filter((entry) => entry.isDirectory())
-					.map((entry) => entry.name),
-			);
-			children.set(current, names);
-		}
-		if (!names.has(part)) return undefined;
-		current = join(current, part);
-	}
-	return current;
-}
-
-async function* scanTests(
-	root: string,
-	pattern: string,
-	children: Map<string, Set<string>> | undefined,
-) {
-	if (children) {
-		// Only shared directory patterns end in a single wildcard.
-		const directory = pattern.slice(0, -1);
-		try {
-			const cwd = testDirectory(root, directory, children);
-			if (cwd) {
-				const glob = new Bun.Glob(`*${TEST_SUFFIX}`);
-				for (const name of glob.scanSync(cwd)) yield directory + name;
-				return;
-			}
-		} catch {
-			// Let the original glob decide how to report inaccessible paths.
-		}
+	folder: string,
+	stems: readonly string[],
+): string[] {
+	let entries: Dirent[];
+	try {
+		entries = readdirSync(join(root, folder), { withFileTypes: true });
+	} catch (error) {
+		// The change deleted the folder.
+		const { code } = error as NodeJS.ErrnoException;
+		if (code === "ENOENT" || code === "ENOTDIR") return [];
+		throw error;
 	}
 
-	// This also preserves Bun's handling of symlinks and deleted directories.
-	yield* new Bun.Glob(pattern + TEST_SUFFIX).scan(root);
-}
-
-function matchesSource(test: string, stems: ReadonlySet<string>) {
-	// a.b.c.test.ts can belong to a.b.c, a.b or a. Check only those names,
-	// even when thousands of other sources changed in the same directory.
-	for (
-		let end = test.lastIndexOf(".test.");
-		end > 0;
-		end = test.lastIndexOf(".", end - 1)
-	) {
-		if (stems.has(test.slice(0, end))) return true;
-	}
-	return false;
+	return entries
+		.filter(
+			(entry) =>
+				!entry.isDirectory() &&
+				/\.test\.[jt]sx?$/.test(entry.name) &&
+				stems.some((stem) => entry.name.startsWith(`${stem}.`)),
+		)
+		.map((entry) => folder + entry.name);
 }
 
 /**
@@ -440,16 +392,16 @@ function matchesSource(test: string, stems: ReadonlySet<string>) {
  * (`a.ts` → `a.test.ts`, `a.database.test.ts`), and the `testAlso` tests a
  * changed file selects. Paths relative to `root`.
  */
-export async function testsFor(
+export function testsFor(
 	root: string,
 	files: readonly string[],
 	settings: {
 		exclude?: readonly string[];
 		also?: readonly CheckTestAlsoConfig[];
 	},
-): Promise<string[]> {
+): string[] {
 	const tests = new Set<string>();
-	const scans = new Map<string, Set<string> | null>();
+	const stemsByFolder = new Map<string, string[]>();
 
 	for (const file of files) {
 		if (/\.test\.[cm]?[jt]sx?$/.test(file)) {
@@ -457,28 +409,17 @@ export async function testsFor(
 			continue;
 		}
 
-		const source = file.match(/^(.*)\.[cm]?[jt]sx?$/);
+		const source = file.match(/^(.*\/)?([^/]+)\.[cm]?[jt]sx?$/);
 		if (!source) continue;
 
-		const stem = source[1];
-		if (!PLAIN_SOURCE.test(stem)) {
-			scans.set(`${stem}{,.*}`, null);
-			continue;
-		}
-
-		const directory = stem.slice(0, stem.lastIndexOf("/") + 1);
-		const pattern = `${directory}*`;
-		const stems = scans.get(pattern) ?? new Set<string>();
-		stems.add(stem);
-		scans.set(pattern, stems);
+		const [, folder = "", stem] = source;
+		const stems = stemsByFolder.get(folder) ?? [];
+		stems.push(stem);
+		stemsByFolder.set(folder, stems);
 	}
 
-	const children = scans.size > 1 ? new Map<string, Set<string>>() : undefined;
-	for (const [pattern, stems] of scans) {
-		const folders = stems && pattern !== "*" ? children : undefined;
-		for await (const test of scanTests(root, pattern, folders)) {
-			if (!stems || matchesSource(test, stems)) tests.add(test);
-		}
+	for (const [folder, stems] of stemsByFolder) {
+		for (const test of testsIn(root, folder, stems)) tests.add(test);
 	}
 
 	for (const entry of settings.also ?? []) {

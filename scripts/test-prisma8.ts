@@ -3,6 +3,8 @@
  * Postgres. The container is started here, by the id `docker run` printed,
  * because `bun test` keeps the machine's Docker out of reach of every test.
  */
+import { pollUntil } from "../src/core/deadline";
+
 const IMAGE = "postgres:18";
 const READY_TIMEOUT_MS = 60_000;
 
@@ -30,11 +32,11 @@ const container = docker(
 
 let exitCode = 1;
 try {
-	const deadline = Date.now() + READY_TIMEOUT_MS;
-	while (!isReady(container)) {
-		if (Date.now() > deadline) throw new Error(`${IMAGE} did not start`);
-		await Bun.sleep(200);
-	}
+	const ready = await pollUntil(() => isReady(container), {
+		timeoutMs: READY_TIMEOUT_MS,
+		intervalMs: 200,
+	});
+	if (!ready) throw new Error(`${IMAGE} did not start`);
 
 	const address = docker("port", container, "5432");
 	const suite = Bun.spawn(

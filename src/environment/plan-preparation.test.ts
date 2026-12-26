@@ -37,7 +37,7 @@ function planPreparation(
 		Parameters<typeof migrationsFor>[0],
 	...[services, input, options, schema = "migrate"]: [
 		Parameters<typeof planWithMigrations>[1],
-		Parameters<typeof planWithMigrations>[2],
+		Omit<Parameters<typeof planWithMigrations>[2], "root">,
 		PreparationOptions,
 		("migrate" | "push")?,
 	]
@@ -46,7 +46,13 @@ function planPreparation(
 		schema,
 		devDatabase: true,
 	});
-	return planWithMigrations(planned, services, input, declared, options);
+	return planWithMigrations(
+		planned,
+		services,
+		{ ...input, root: "/nowhere" },
+		declared,
+		options,
+	);
 }
 
 describe("planPreparation", () => {

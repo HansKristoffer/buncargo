@@ -9,11 +9,6 @@ export class DeadlineExceededError extends Error implements TaggedError {
 /** Delay in milliseconds to wait after 0-based retry `attempt`. */
 export type Backoff = (attempt: number) => number;
 
-/** Constant retry interval. */
-export function fixedBackoff(ms: number): Backoff {
-	return () => ms;
-}
-
 /**
  * Exponential backoff starting at `initialMs` and capping the base delay at
  * `maxMs`. With `jitter: "equal"`, each step multiplies the capped base by
@@ -22,12 +17,11 @@ export function fixedBackoff(ms: number): Backoff {
 export function exponentialBackoff(options: {
 	initialMs: number;
 	maxMs: number;
-	jitter?: "none" | "equal";
+	jitter?: "equal";
 }): Backoff {
-	const maxMs = Math.max(options.initialMs, options.maxMs);
-	const jitter = options.jitter ?? "none";
+	const { initialMs, maxMs, jitter } = options;
 	return (attempt) => {
-		const base = Math.min(maxMs, options.initialMs * 2 ** attempt);
+		const base = Math.min(maxMs, initialMs * 2 ** attempt);
 		return jitter === "equal" ? base * (1 + Math.random()) : base;
 	};
 }
@@ -168,6 +162,12 @@ export function abortableSleep(
 	return sleepWith(MONOTONIC_CLOCK, ms, signal);
 }
 
+interface PollOptions {
+	timeoutMs: number;
+	intervalMs: number | Backoff;
+	signal?: AbortSignal;
+}
+
 /**
  * {@link pollUntil} driven by an explicit {@link Clock}, accepting either a
  * fixed millisecond interval or a {@link Backoff} policy.
@@ -175,16 +175,11 @@ export function abortableSleep(
 export async function pollWith<T>(
 	clock: Clock,
 	check: () => T | undefined | false | Promise<T | undefined | false>,
-	options: {
-		timeoutMs: number;
-		intervalMs: number | Backoff;
-		signal?: AbortSignal;
-	},
+	options: PollOptions,
 ): Promise<T | undefined> {
+	const { intervalMs } = options;
 	const delayFor =
-		typeof options.intervalMs === "number"
-			? fixedBackoff(options.intervalMs)
-			: options.intervalMs;
+		typeof intervalMs === "number" ? () => intervalMs : intervalMs;
 	const deadline = clock.now() + options.timeoutMs;
 	for (let attempt = 0; ; attempt++) {
 		options.signal?.throwIfAborted();
@@ -200,16 +195,10 @@ export async function pollWith<T>(
  * Call `check` on `intervalMs` (a fixed delay or {@link Backoff} policy) until
  * it returns something other than `undefined` or `false`, and resolve with
  * that; `undefined` once `timeoutMs` has passed. An aborted `signal` rejects.
- * The one deadline loop: a caller that needs to poll writes its condition, not
- * the loop.
  */
 export function pollUntil<T>(
 	check: () => T | undefined | false | Promise<T | undefined | false>,
-	options: {
-		timeoutMs: number;
-		intervalMs: number | Backoff;
-		signal?: AbortSignal;
-	},
+	options: PollOptions,
 ): Promise<T | undefined> {
 	return pollWith(MONOTONIC_CLOCK, check, options);
 }

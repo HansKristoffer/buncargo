@@ -1,4 +1,8 @@
-import type { MinioBucketConfig, ServiceConfig } from "../../types";
+import type {
+	BuiltInServiceEnvVarMap,
+	MinioBucketConfig,
+	ServiceConfig,
+} from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceSharedOptions,
@@ -20,7 +24,7 @@ export type MinioServiceOptions = PresetServiceSharedOptions & {
 };
 
 export type MinioServiceConfig = ServiceConfig<
-	{ MINIO_URL: "url" },
+	BuiltInServiceEnvVarMap["minio"],
 	{ MINIO_ROOT_USER: string; MINIO_ROOT_PASSWORD: string }
 > & { port: number };
 
@@ -54,9 +58,6 @@ export const minioDockerService = defineDockerService<
 		// `GET /` answers 403 to an anonymous client, so the `http` probe never
 		// passes; buncargo polls the published port instead.
 		healthCheck: "tcp",
-	},
-	env: {
-		MINIO_URL: "url",
 	},
 	url: ({ host, port }) => `http://${host}:${port}`,
 	enhanceServiceConfig: (base, options): MinioServiceConfig => ({

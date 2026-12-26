@@ -66,9 +66,10 @@ function run(
 		},
 		inRun,
 		leasePolicy: cliLeasePolicy({
-			takeover: () => ({ kind: "none" }),
+			takeover: () => new Set(),
 			interactive: false,
 		}),
+		signal: new AbortController().signal,
 		asked,
 		prepared,
 	};

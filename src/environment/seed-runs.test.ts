@@ -1,12 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { RunSeedEntry } from "../core/run-registry";
 import type { SeedOutcome } from "../types";
-import {
-	createSeedRuns,
-	isReadyAgain,
-	reseedingApps,
-	seedPrerequisites,
-} from "./seed-runs";
+import { createSeedRuns, reseedingApps, seedPrerequisites } from "./seed-runs";
 
 const afterApps = {
 	kind: "after-apps",
@@ -39,23 +34,6 @@ describe("which restart reruns the seed", () => {
 		});
 		expect(needed.toSorted()).toEqual(["admin", "api", "firebase"]);
 		expect(seedPrerequisites({ kind: "overlap" }, {})).toEqual([]);
-	});
-
-	it("is a restart becoming ready, never the first start", () => {
-		const step = { phase: "ready", previous: "starting" } as const;
-		expect(isReadyAgain({ ...step, readyBefore: false })).toBe(false);
-		expect(isReadyAgain({ ...step, readyBefore: true })).toBe(true);
-		// Still ready (a detached server adopted): nothing restarted.
-		expect(
-			isReadyAgain({ phase: "ready", previous: "ready", readyBefore: true }),
-		).toBe(false);
-		expect(
-			isReadyAgain({
-				phase: "restarting",
-				previous: "ready",
-				readyBefore: true,
-			}),
-		).toBe(false);
 	});
 });
 
@@ -155,7 +133,6 @@ function harness(options: { aborted?: boolean } = {}) {
 }
 
 describe("seed runs", () => {
-	// `status` read every app ready while the seed after them still ran.
 	it("records the seed running, then how it ended, one seed at a time", async () => {
 		const { seeds, runs, recorded, ranTimes } = harness();
 		const first = seeds.run(new AbortController().signal, false);
@@ -203,25 +180,21 @@ describe("seed runs", () => {
 		expect(announced[0]).toContain("Rerunning the seed (pnpm -s seed)");
 	});
 
-	it("runs one seed at a time, and one rerun for restarts asked meanwhile", async () => {
-		const { seeds, runs, ranTimes, restart, seeded } = harness();
+	it("leaves the seed alone when an app it does not need restarts", async () => {
+		const { seeds, runs, ranTimes, restart, comeUp, seeded } = harness();
 		await seeded();
 		restart("firebase");
 		await ranTimes(2);
 
-		// Two restarts of an app the rerun does not need while it runs.
-		seeds.onAppPhase("frontend", "ready", "starting", false);
+		comeUp("frontend");
 		restart("frontend");
-		restart("frontend");
-		expect(runs).toHaveLength(2);
+		expect(runs[1]?.signal.aborted).toBe(false);
 
 		runs[1]?.end(succeeded);
 		await seeds.idle();
 		expect(runs).toHaveLength(2);
 	});
 
-	// Kanpla: `restart firebase` right after `dev --detach` took the
-	// emulators down under the run's own seed, which failed and ended the run.
 	it("stops a seed an app it needs restarts under, and runs it again once the app is ready", async () => {
 		const { seeds, runs, recorded, announced, ranTimes, goDown, comeUp, said } =
 			harness();
@@ -318,8 +291,7 @@ describe("seed runs", () => {
 		expect(recorded.at(-1)?.status).toBe("succeeded");
 	});
 
-	// Before, a seed run against an app that crashed failed: it still does,
-	// rather than waiting for an app nobody restarts.
+	// It would otherwise wait for an app nobody restarts.
 	it("fails a seed an app it needs failed under", async () => {
 		const { seeds, recorded, ranTimes, comeUp } = harness();
 		comeUp("firebase");
@@ -382,8 +354,19 @@ describe("seed runs", () => {
 		expect(ended.runs).toHaveLength(0);
 	});
 
-	// Ctrl-C during a rerun kills the seed, which then exits non-zero: the
-	// run said the seed failed and recorded it so as it ended.
+	it("reruns nothing for an app ready for the first time, or still ready (a detached server adopted)", async () => {
+		const { seeds, runs, ranTimes, comeUp } = harness();
+		const own = seeds.run(new AbortController().signal, false);
+		await ranTimes(1);
+		runs[0]?.end(succeeded);
+		await own;
+
+		comeUp("firebase");
+		seeds.onAppPhase("firebase", "ready", "ready", false);
+		await seeds.idle();
+		expect(runs).toHaveLength(1);
+	});
+
 	it("neither records nor reports a rerun the run's end stopped as failed", async () => {
 		const { seeds, runs, recorded, announced, ranTimes, restart, end, seeded } =
 			harness();

@@ -1,13 +1,8 @@
+import { escapeHtml } from "hanzio";
 import type { InvokingUser } from "../state-paths";
 import { HOSTS_SERVICE_LOG } from "./paths";
 
-/**
- * The launchd plist and systemd unit that run the named-hosts proxy as root.
- *
- * Pure string building: everything here is a function of the resolved daemon
- * command and the installing user, so the generated files can be asserted in
- * tests without touching `/Library/LaunchDaemons` or `/etc/systemd`.
- */
+/** The launchd plist and systemd unit that run the named-hosts proxy as root. */
 
 export const LAUNCHD_LABEL = "dev.buncargo.hosts";
 export const LAUNCHD_PLIST = `/Library/LaunchDaemons/${LAUNCHD_LABEL}.plist`;
@@ -30,13 +25,8 @@ export interface DaemonServiceInput {
  * Identity for a root daemon so it reads the installing user's `~/.buncargo`
  * and chowns what it writes back to them. launchd and systemd set none of this
  * on their own.
- *
- * Notably absent is anything about `mkcert`: certificates are minted by the
- * CLI, in the user's context, before the daemon ever needs them.
  */
-export function privilegedDaemonEnv(
-	user: InvokingUser,
-): Array<[string, string]> {
+function privilegedDaemonEnv(user: InvokingUser): Array<[string, string]> {
 	return [
 		["HOME", user.home],
 		["PATH", DAEMON_PATH],
@@ -46,23 +36,15 @@ export function privilegedDaemonEnv(
 	];
 }
 
-function escapeXml(value: string): string {
-	return value
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;");
-}
-
 function xmlString(value: string): string {
-	return `<string>${escapeXml(value)}</string>`;
+	return `<string>${escapeHtml(value)}</string>`;
 }
 
 export function buildLaunchdPlist(input: DaemonServiceInput): string {
 	const envEntries = privilegedDaemonEnv(input.user)
 		.map(
 			([key, value]) =>
-				`    <key>${escapeXml(key)}</key>\n    ${xmlString(value)}`,
+				`    <key>${escapeHtml(key)}</key>\n    ${xmlString(value)}`,
 		)
 		.join("\n");
 
@@ -94,14 +76,7 @@ ${envEntries}
 `;
 }
 
-/**
- * Where to look for the daemon's output.
- *
- * systemd only writes {@link HOSTS_SERVICE_LOG} for units installed with the
- * append directives above, so an older unit leaves journald as the only copy.
- * Pointing every Linux user at a file that may not exist wastes the one hint
- * they get when named hosts are down.
- */
+/** Where to look for the daemon's output; systemd's own lines are in journald. */
 export function hostsServiceLogHint(platform: NodeJS.Platform): string {
 	return platform === "linux"
 		? `${HOSTS_SERVICE_LOG} (or \`journalctl -u ${SYSTEMD_UNIT}\`)`

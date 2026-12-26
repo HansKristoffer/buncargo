@@ -13,7 +13,6 @@ import { canonicalCheckoutPath } from "../core/canonical-path";
 import { RUN_FAILURE_CODES } from "../core/errors";
 import {
 	arrayOf,
-	type Guard,
 	isFiniteNumber,
 	object,
 	optional,
@@ -33,6 +32,7 @@ import {
 	writeJsonDocumentSync,
 } from "../core/registry-file";
 import {
+	isAppDown,
 	type RunAppEntry,
 	type RunEntry,
 	readAllRuns,
@@ -76,9 +76,8 @@ import {
  */
 
 /**
- * Point `detached.log`, the one path docs and agents can name, at `logPath`,
- * replacing the link (or an earlier version's file) in one rename. Only a
- * convenience: the parent reads the run's own log.
+ * Point `detached.log`, the one path docs and agents can name, at `logPath` in
+ * one rename. Only a convenience: the parent reads the run's own log.
  */
 function linkNewestDetachedLog(root: string, logPath: string): void {
 	const link = join(logsRoot(root), "detached.log");
@@ -140,38 +139,22 @@ const isRunFailure = object({
 	next: arrayOf(isString),
 });
 
-const isList: Guard<unknown[]> = Array.isArray;
-
 const isReport = object({
-	setupHints: isList,
-	failures: isList,
-	hostsWarnings: isList,
-	linkWarnings: optional(isList),
+	setupHints: arrayOf(isString),
+	failures: arrayOf(isRunFailure),
+	hostsWarnings: arrayOf(isString),
+	linkWarnings: optional(arrayOf(isString)),
 	expectApps: optional(isBoolean),
 	portOffset: optional(isFiniteNumber),
-	notStarted: optional(isList),
+	notStarted: optional(arrayOf(isString)),
 	startup: optional(isStartupTiming),
 });
-
-function validateReport(value: unknown): DetachedReport | undefined {
-	if (!isReport(value)) return undefined;
-
-	// A malformed entry is left out of its list rather than rejecting the report.
-	return {
-		...value,
-		setupHints: value.setupHints.filter(isString),
-		failures: value.failures.filter(isRunFailure),
-		hostsWarnings: value.hostsWarnings.filter(isString),
-		linkWarnings: value.linkWarnings?.filter(isString),
-		notStarted: value.notStarted?.filter(isString),
-	};
-}
 
 export function readDetachedReport(
 	root: string,
 	pid: number,
 ): DetachedReport | undefined {
-	return readJsonDocumentSync(detachedReportPath(root, pid), validateReport);
+	return readJsonDocumentSync(detachedReportPath(root, pid), isReport);
 }
 
 /**
@@ -298,7 +281,7 @@ type DetachedOutcome = Omit<DetachedResultJson, "version" | "exitCode"> & {
  * not come up, 2 still starting at the timeout (the run keeps going), as
  * `buncargo wait` exits.
  */
-const OUTCOME_EXIT = {
+export const OUTCOME_EXIT = {
 	up: 0,
 	finished: 0,
 	failed: 1,
@@ -307,8 +290,6 @@ const OUTCOME_EXIT = {
 
 interface DetachedOptions {
 	root: string;
-	/** Working directory for the spawned detached child (default: `process.cwd()`). */
-	cwd?: string;
 	/** `--keep`: no idle limit. */
 	keep: boolean;
 	/** The `dev --detach` invocation, re-run without the flag ({@link detachedArgv}). */
@@ -471,7 +452,7 @@ export function warmWaitState(apps: readonly RunAppEntry[]): {
 
 export function seedFailure(command: string): RunFailure {
 	return describeSeedFailure(
-		`The seed failed: \`${command}\`. The apps keep running.`,
+		`The seed failed: \`${command}\`.`,
 		[],
 		[],
 		[`\`${cliName()} logs seed\` has its whole output`],
@@ -496,7 +477,7 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 		// that started it. The pid stays the run's own, which the wait below
 		// matches.
 		child = Bun.spawn(inOwnUserScope(argv, `buncargo dev ${root}`), {
-			cwd: input.cwd ?? process.cwd(),
+			cwd: process.cwd(),
 			stdio: ["ignore", out, out],
 			detached: true,
 			env: {
@@ -607,9 +588,7 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 				run !== undefined &&
 				expectApps !== undefined &&
 				settledRun(run, expectApps);
-			const down = (run?.apps ?? []).filter(
-				(app) => app.status === "failed" || app.status === "stopped",
-			);
+			const down = (run?.apps ?? []).filter((app) => isAppDown(app.status));
 			const noneDown = down.length === 0;
 
 			if (settled) settledAt ??= Date.now();
@@ -750,10 +729,13 @@ function printOutcome(outcome: DetachedOutcome, timeoutMs: number): void {
 		return;
 	}
 
-	const down = outcome.apps.filter(
-		(app) => app.status === "failed" || app.status === "stopped",
-	);
-	const downNames = down.map((app) => app.name).join(", ");
-	log.line(`  ${downNames} did not come up; the other apps keep running.`);
+	// None when the seed or a warm-up failed.
+	const downNames = outcome.apps
+		.filter((app) => isAppDown(app.status))
+		.map((app) => app.name)
+		.join(", ");
+	if (downNames) {
+		log.line(`  ${downNames} did not come up; the other apps keep running.`);
+	}
 	for (const failure of outcome.failures) printFailure(failure);
 }

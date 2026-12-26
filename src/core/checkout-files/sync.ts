@@ -55,20 +55,6 @@ export type FileState =
 	"in-sync" | "store-newer" | "local-edits" | "conflict" | "missing";
 
 /**
- * Whether the checkout's copy is still its template as copied, which counts
- * as no copy until the store has the same: an unfilled template is never
- * stored (from there agentgate would carry it over real values on other
- * machines), and the store's copy replaces it.
- */
-function isUnfilledTemplate(
-	local: string | undefined,
-	store: string | undefined,
-	template: string | undefined,
-): boolean {
-	return local !== undefined && local === template && local !== store;
-}
-
-/**
  * A file's state from the hashes of the checkout's copy, its base, the
  * store's and the configured template's.
  */
@@ -78,7 +64,10 @@ export function fileState(
 	store: string | undefined,
 	template: string | undefined,
 ): FileState {
-	if (local === undefined || isUnfilledTemplate(local, store, template))
+	// An unfilled template counts as no copy until the store has the same: stored,
+	// agentgate would carry it over real values on other machines.
+	const isUnfilledTemplate = local === template && local !== store;
+	if (local === undefined || isUnfilledTemplate)
 		return store === undefined ? "missing" : "store-newer";
 	if (store === undefined) return "local-edits";
 	if (local === store) return "in-sync";
@@ -100,18 +89,16 @@ export type SyncAction =
 	| "leave";
 
 export function syncAction(
-	local: string | undefined,
-	base: string | undefined,
-	store: string | undefined,
-	template: string | undefined,
+	...hashes: Parameters<typeof fileState>
 ): SyncAction {
-	if (local === undefined) return store === undefined ? "template" : "copy";
-	if (isUnfilledTemplate(local, store, template))
-		return store === undefined ? "none" : "copy";
-	if (store === undefined) return "adopt";
-	if (local === store) return base === local ? "none" : "record-base";
-	if (base === local) return "copy";
-	return "leave";
+	const [local, base, store] = hashes;
+	return typedSwitch(fileState(...hashes), {
+		missing: () => (local === undefined ? "template" : "none"),
+		"store-newer": () => "copy",
+		"local-edits": () => (store === undefined ? "adopt" : "leave"),
+		"in-sync": () => (base === local ? "none" : "record-base"),
+		conflict: () => "leave",
+	});
 }
 
 export interface CheckoutFileStatus {
@@ -297,11 +284,7 @@ export function gitignoreRefusals(
 	return refusals;
 }
 
-/**
- * The store's copy: its entry's hash, and its bytes unless they are
- * `unreadable`. The hash alone decides the file's state, so a torn data file
- * is a copy not readable yet, never a missing one to adopt a checkout's over.
- */
+/** The hash is the entry's: it alone decides the state, so a torn copy never counts as missing. */
 type StoreCopy = { hash: string } & StoreData;
 
 interface View {
@@ -420,10 +403,11 @@ function reportOf(
 				path: view.spec.path,
 				state,
 				machine: view.spec.machine,
-				...(refusal ? { refusal } : {}),
-				...(state === "conflict" && !refusal
-					? { mergeable: isMergeable(root, view) }
-					: {}),
+				refusal,
+				mergeable:
+					state === "conflict" && !refusal
+						? isMergeable(root, view)
+						: undefined,
 			};
 		}),
 	};
@@ -464,7 +448,7 @@ export function inspectCheckoutFiles(
 const lastReports = new Map<string, CheckoutFilesReport>();
 
 /**
- * What the last sync in this process found for a checkout, so `dev`'s check
+ * What the load's sync in this process found for a checkout, so `dev`'s check
  * reports it without forking git again.
  */
 export function lastSyncReport(root: string): CheckoutFilesReport | undefined {
@@ -486,7 +470,7 @@ function warnRefusal(path: string, refusal: string): void {
  *
  * Reads without the lock; only when something has to be written does it take
  * the store's lock and read again, so the common, in-step case writes nothing
- * and forks git once.
+ * and normally forks nothing.
  */
 export async function syncCheckoutFiles(
 	root: string,
@@ -505,15 +489,12 @@ export async function syncCheckoutFiles(
 
 	if (options.ci && !opened.manifest) {
 		// Nothing to sync from, and a CI job's files are its own business.
-		const report = { repoKey: opened.repoKey, files: [] };
-		if (!options.paths) lastReports.set(root, report);
-		return report;
+		return { repoKey: opened.repoKey, files: [] };
 	}
 
 	const plan = (view: View): Planned => {
 		const action = syncAction(...hashesOf(view));
-		const planned =
-			action === "leave" && options.force && view.store ? "force" : action;
+		const planned = action === "leave" && options.force ? "force" : action;
 		const takesStoreData = planned === "copy" || planned === "force";
 		if (takesStoreData && view.store?.kind === "unreadable") return "wait";
 		if (planned === "template" && !view.template?.data) return "none";
@@ -564,7 +545,6 @@ export async function syncCheckoutFiles(
 		);
 	}
 
-	if (!options.paths) lastReports.set(root, report);
 	return report;
 }
 
@@ -762,8 +742,6 @@ export async function mergeCheckoutFile(
 		const refusal = gitignoreRefusals(root, [path]).get(path);
 		if (refusal) throw new Error(`Cannot merge ${path}: it ${refusal}.`);
 
-		// `inputs` hashes what this merge read, so answers asked outside the lock
-		// apply only while the copies are still the ones they were asked about.
 		const baseData = readBaseCopy(root, path, view.base);
 		const base = baseData !== undefined;
 		const inputs = sha256Hex(
@@ -855,7 +833,7 @@ export async function syncConfiguredCheckoutFiles(
 	const specs = declaredCheckoutFiles(options.checkoutFiles);
 	if (specs.length === 0) return;
 	try {
-		await syncCheckoutFiles(root, specs, { ci: isCI() });
+		lastReports.set(root, await syncCheckoutFiles(root, specs, { ci: isCI() }));
 	} catch (error) {
 		const reason = getErrorMessage(error);
 		console.error(formatWarn(`Checkout files were not synced: ${reason}`));

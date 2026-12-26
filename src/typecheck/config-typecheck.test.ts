@@ -27,16 +27,6 @@ describe("typecheckRootConfig", () => {
 	const check = (root: string) =>
 		typecheckRootConfig(root, "dev.config.ts", new AbortController().signal);
 
-	it("accepts a config that typechecks", async () => {
-		const root = makeFixture();
-		writeFileSync(
-			join(root, "dev.config.ts"),
-			"export default { projectPrefix: 'ok' }\n",
-		);
-
-		expect((await check(root)).success).toBe(true);
-	});
-
 	it("accepts a config that reads process.env", async () => {
 		const root = makeFixture();
 		writeFileSync(

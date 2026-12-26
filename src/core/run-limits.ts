@@ -1,17 +1,10 @@
 /**
- * Detached runs that end: the watchdog stops a `dev --detach` run nobody is
- * using, and one whose checkout was deleted.
- *
- * A detached run sits in its own session and, on Linux, its own systemd
- * scope, so nothing that started it can end it: the agent's harness cannot,
- * and a closed terminal does not. The sweep cannot either: it keeps a live
- * owner's stack before it looks at the checkout.
+ * The watchdog stops a `dev --detach` run nobody is using, or whose checkout
+ * was deleted: nothing that started it can, and the sweep keeps a live owner's
+ * stack (docs/internals/run-registry-and-sweep.md).
  *
  * Only an entry marked `detached` is a candidate: a run in a terminal is
- * someone's, and is never stopped here. Stopping is what `stop --all` does to
- * the run's process (SIGTERM to its group, by the recorded pid and only after
- * its identity matches), so the run tears itself down and releases its
- * containers to the hold, where the sweep takes them as for any ended run.
+ * someone's, and is never stopped here.
  */
 
 import { readFile } from "node:fs/promises";
@@ -134,8 +127,8 @@ export function establishedPortsFromNetstat(text: string): number[] {
 /**
  * Which local ports have an established TCP connection now: an open tab's
  * HMR socket, a request in flight, a client on `localhost:port` the proxy
- * never sees. One file read on Linux, one `netstat` on macOS; `undefined`
- * when neither answers, so the idle limit is not judged on no evidence.
+ * never sees. `undefined` when they cannot be read, so the idle limit is not
+ * judged on no evidence.
  */
 export async function readConnectionActivity(
 	now: number,
@@ -214,10 +207,7 @@ export function describeIdleState(
 export type RunLimitVerdict =
 	{ kind: "keep" } | { kind: "stop"; reason: RunStopReason; detail: string };
 
-/**
- * Whether the watchdog stops a run. Pure, so the policy is tested without
- * processes or hours of waiting.
- */
+/** Whether the watchdog stops a run. */
 export function decideRunLimit(input: {
 	run: Pick<RunEntry, "detached" | "root">;
 	alive: boolean;
@@ -239,9 +229,8 @@ export function decideRunLimit(input: {
 	// Stopping this run would take apps from under the other one.
 	if (input.sharedWithTerminalRun) return { kind: "keep" };
 
-	// Seen deleted on two passes this far apart, like a deleted checkout's
-	// volumes: a worktree being recreated, or a disk briefly gone, costs
-	// nothing.
+	// Deleted for a settle period: a worktree being recreated, or a disk
+	// briefly gone, costs nothing.
 	const deletedFor =
 		checkout === "deleted" && deletedSince !== undefined
 			? now - deletedSince
@@ -267,10 +256,8 @@ export function decideRunLimit(input: {
 }
 
 /**
- * End a run's process the way `stop --all` does: SIGTERM to its group, by
- * the recorded pid and only while it is still the recorded process, SIGKILL
- * after the run's stop grace. False when there is no identity to match or the
- * process is gone.
+ * End a run's process the way `stop` does: only while it is still the
+ * recorded process. False when there is no identity to match or it is gone.
  */
 export async function terminateRun(run: RunEntry): Promise<boolean> {
 	if (run.processIdentity === undefined) return false;
@@ -287,12 +274,8 @@ export interface RunLimiterDeps {
 	checkoutPresence: (root: string) => CheckoutPresence;
 	lastCommandAt: (root: string) => number | undefined;
 	readProxyActivity: (now: number) => ProxyActivity | undefined;
-	readConnections: (now: number) => Promise<ConnectionActivity | undefined>;
-	/**
-	 * End the run's process by its recorded pid and identity; false when it
-	 * was already gone or is no longer that process. Throws when it could not
-	 * be told.
-	 */
+	readConnections: typeof readRunConnections;
+	/** {@link terminateRun}: throws when the process could not be identified. */
 	stopRun: (run: RunEntry) => Promise<boolean>;
 	recordStops: (records: readonly RunStopRecord[]) => Promise<void>;
 	now: () => number;
@@ -306,9 +289,8 @@ export interface RunLimitPass {
 }
 
 /**
- * One watchdog pass over the detached runs. Stateful only in when each
- * checkout was first seen deleted, which a replaced watchdog forgets: that
- * costs one more settle period, never an early stop.
+ * One watchdog pass over the detached runs. A replaced watchdog forgets when
+ * each checkout was first seen deleted: one more settle period, never an early stop.
  */
 export function createRunLimiter(
 	deps: RunLimiterDeps,
@@ -338,11 +320,8 @@ export function createRunLimiter(
 			(run) => !run.detached && roots.has(run.root),
 		);
 		const alive = await deps.liveness([...runs, ...terminalRuns]);
-		const tracksIdle = runs.some((run) => run.idleLimitMs !== undefined);
-		const proxy = tracksIdle ? deps.readProxyActivity(now) : undefined;
-		const connections = tracksIdle
-			? await deps.readConnections(now)
-			: undefined;
+		const proxy = deps.readProxyActivity(now);
+		const connections = await deps.readConnections(runs, now);
 
 		const due: Array<{ run: RunEntry; reason: RunStopReason; detail: string }> =
 			[];

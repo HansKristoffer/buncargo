@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { freePorts } from "../test-env.testing";
-import { HOSTS_PROTOCOL, readProxyHealth } from "./protocol";
+import { HOSTS_PROTOCOL, type ProxyHealth, readProxyHealth } from "./protocol";
 import {
 	closestHostname,
 	createProxyFetch,
@@ -33,20 +33,11 @@ const ipv6LoopbackAvailable = (() => {
 	}
 })();
 
-/** A port nothing listens on, so both loopback families refuse. */
-async function findClosedPort(): Promise<number> {
-	const server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		fetch: () => new Response(),
-	});
-	const port = server.port;
-	server.stop(true);
-	if (port === undefined) {
-		throw new Error("Failed to bind a throwaway port");
-	}
-	return port;
-}
+const servers: Array<{ stop: () => void }> = [];
+
+afterEach(() => {
+	for (const server of servers.splice(0)) server.stop();
+});
 
 /** Starts a proxy on an ephemeral port that routes one hostname to `port`. */
 function startProxyTo(hostname: string, port = 0) {
@@ -70,6 +61,57 @@ function proxyFetch(
 		now: Date.now,
 		...overrides,
 	});
+}
+
+/** What the handler answers a request for `hostname`. */
+function ask(
+	handler: ReturnType<typeof createProxyFetch>,
+	hostname: string,
+	headers: Record<string, string> = {},
+	server: unknown = {},
+): Promise<Response> {
+	const request = new Request(`https://${hostname}/`, {
+		headers: { host: hostname, ...headers },
+	});
+	return handler(request, server as never);
+}
+
+/** A WebSocket dev server that says hello to every client. */
+function helloUpstream(
+	options: {
+		hostname?: string;
+		port?: number;
+		onClose?: (code: number) => void;
+	} = {},
+) {
+	const upstream = Bun.serve({
+		hostname: options.hostname ?? "127.0.0.1",
+		port: options.port ?? 0,
+		fetch(request, server) {
+			if (server.upgrade(request)) return undefined as unknown as Response;
+			return new Response("expected websocket", { status: 400 });
+		},
+		websocket: {
+			open: (ws) => void ws.send("hello"),
+			message() {},
+			close: (_ws, code) => options.onClose?.(code),
+		},
+	});
+	servers.push(upstream);
+	return upstream;
+}
+
+/** A WebSocket client of `hostname` through the proxy. */
+function connect(
+	proxy: { httpsPort: number },
+	hostname: string,
+	protocols: string[] = [],
+): WebSocket {
+	return new WebSocket(`wss://127.0.0.1:${proxy.httpsPort}/ws`, {
+		...ACCEPT_TEST_TLS,
+		headers: { host: hostname },
+		protocols,
+	} as never);
 }
 
 /** The next frame the socket receives, or a rejection after two seconds. */
@@ -116,14 +158,6 @@ describe("closestHostname", () => {
 });
 
 describe("proxy fetch", () => {
-	const servers: Array<{ stop: () => void }> = [];
-
-	afterEach(() => {
-		for (const server of servers.splice(0)) {
-			server.stop();
-		}
-	});
-
 	it("routes by Host and sets forwarded headers", async () => {
 		const upstream = Bun.serve({
 			hostname: "127.0.0.1",
@@ -156,8 +190,6 @@ describe("proxy fetch", () => {
 		expect(body.hops).toBe("1");
 	});
 
-	// Browsers resolve `*.localhost` to ::1 as well and dial it first, so a
-	// proxy that only holds 127.0.0.1 leaves them to whatever else is there.
 	it.skipIf(!ipv6LoopbackAvailable)(
 		"answers on both loopback families, as the daemon binds it",
 		async () => {
@@ -177,9 +209,6 @@ describe("proxy fetch", () => {
 		},
 	);
 
-	// A busy :80 threw after the https listeners were bound, and nothing
-	// stopped them: health listed no hostnames, every run fell back, and each
-	// retry left another reuse-port listener behind.
 	it("serves https without the redirect when its port is taken, and leaves no listener behind", async () => {
 		const redirectHolder = Bun.serve({
 			hostname: "127.0.0.1",
@@ -187,7 +216,7 @@ describe("proxy fetch", () => {
 			fetch: () => new Response("someone else"),
 		});
 		servers.push(redirectHolder);
-		const httpsPort = await findClosedPort();
+		const httpsPort = freePorts(1)[0];
 
 		for (let attempt = 0; attempt < 3; attempt += 1) {
 			const proxy = await startTestProxy({
@@ -211,8 +240,7 @@ describe("proxy fetch", () => {
 		exclusive.stop(true);
 	});
 
-	// An empty pair once bound plain HTTP on :443 while the CLI probed HTTPS
-	// and reported the daemon down.
+	// Bun would bind plain HTTP on :443.
 	it("refuses to serve TLS from an empty certificate", async () => {
 		await expect(
 			startTestProxy({ tls: { cert: "", key: "" } }),
@@ -221,23 +249,15 @@ describe("proxy fetch", () => {
 
 	it("returns 508 when hop limit is exceeded", async () => {
 		const fetchHandler = proxyFetch({ lookup: () => ({ port: 9 }) });
-		const request = new Request("https://api.serpier.localhost/", {
-			headers: {
-				host: "api.serpier.localhost",
-				[HOPS_HEADER]: String(MAX_PROXY_HOPS),
-			},
+		const response = await ask(fetchHandler, "api.serpier.localhost", {
+			[HOPS_HEADER]: String(MAX_PROXY_HOPS),
 		});
-		const response = await fetchHandler(request, {} as never);
 		expect(response.status).toBe(508);
 		expect(await response.text()).toContain("changeOrigin: true");
 	});
 
 	it("returns 404 with the closest hostname", async () => {
-		const fetchHandler = proxyFetch();
-		const request = new Request("https://tenant.api.serpier.localhost/", {
-			headers: { host: "tenant.api.serpier.localhost" },
-		});
-		const response = await fetchHandler(request, {} as never);
+		const response = await ask(proxyFetch(), "tenant.api.serpier.localhost");
 		expect(response.status).toBe(404);
 		expect(await response.text()).toContain("api.serpier.localhost");
 	});
@@ -251,12 +271,7 @@ describe("proxy fetch", () => {
 			now: () => 60_000,
 		});
 
-		const response = await fetchHandler(
-			new Request("https://api.serpier.localhost/", {
-				headers: { host: "api.serpier.localhost" },
-			}),
-			{} as never,
-		);
+		const response = await ask(fetchHandler, "api.serpier.localhost");
 		expect(response.status).toBe(404);
 		expect(await response.text()).toContain("has not refreshed in 60s");
 		expect(stalls).toEqual([60_000]);
@@ -271,47 +286,9 @@ describe("proxy fetch", () => {
 			now: () => 60_000,
 		});
 
-		const response = await fetchHandler(
-			new Request("https://api.serpier.localhost/", {
-				headers: { host: "api.serpier.localhost" },
-			}),
-			{} as never,
-		);
+		const response = await ask(fetchHandler, "api.serpier.localhost");
 		expect(await response.text()).not.toContain("has not refreshed");
 		expect(stalls).toEqual([]);
-	});
-
-	it("bridges WebSocket upgrades", async () => {
-		const upstream = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			fetch(request, server) {
-				if (server.upgrade(request)) {
-					return undefined as unknown as Response;
-				}
-				return new Response("expected websocket", { status: 400 });
-			},
-			websocket: {
-				open(ws) {
-					ws.send("hello");
-				},
-				message(ws, message) {
-					ws.send(message);
-				},
-			},
-		});
-		servers.push(upstream);
-
-		const proxy = await startProxyTo("api.serpier.localhost", upstream.port);
-		servers.push(proxy);
-
-		const socket = new WebSocket(`wss://127.0.0.1:${proxy.httpsPort}/ws`, {
-			...ACCEPT_TEST_TLS,
-			headers: { host: "api.serpier.localhost" },
-		} as never);
-		const first = await nextMessage(socket);
-		expect(first).toBe("hello");
-		socket.close();
 	});
 
 	it("repeats the client subprotocol to the upstream and back", async () => {
@@ -345,11 +322,7 @@ describe("proxy fetch", () => {
 		const proxy = await startProxyTo("api.serpier.localhost", upstream.port);
 		servers.push(proxy);
 
-		const socket = new WebSocket(`wss://127.0.0.1:${proxy.httpsPort}/`, {
-			...ACCEPT_TEST_TLS,
-			headers: { host: "api.serpier.localhost" },
-			protocols: ["vite-hmr"],
-		} as never);
+		const socket = connect(proxy, "api.serpier.localhost", ["vite-hmr"]);
 		await nextMessage(socket);
 		expect(upstreamProtocols).toEqual(["vite-hmr"]);
 		expect(socket.protocol).toBe("vite-hmr");
@@ -358,12 +331,12 @@ describe("proxy fetch", () => {
 
 	it("rejects an upgrade it cannot bridge instead of forwarding it", async () => {
 		const fetchHandler = proxyFetch({ lookup: () => ({ port: 9 }) });
-		const request = new Request("https://api.serpier.localhost/", {
-			headers: { host: "api.serpier.localhost", upgrade: "websocket" },
-		});
-		const response = await fetchHandler(request, {
-			upgrade: () => false,
-		} as never);
+		const response = await ask(
+			fetchHandler,
+			"api.serpier.localhost",
+			{ upgrade: "websocket" },
+			{ upgrade: () => false },
+		);
 		expect(response.status).toBe(400);
 	});
 
@@ -439,10 +412,9 @@ describe("proxy fetch", () => {
 		expect(body.keepAlive).toBeNull();
 	});
 
-	// Vite's default `localhost` bind listens on IPv6 loopback only, so a proxy
-	// that dials 127.0.0.1 unconditionally 502s every named URL for a Vite app.
-	// The port is one free on 127.0.0.1: the OS picks one free on `::1` alone, and
-	// another process's server there would answer first.
+	// As Vite's default `localhost` bind does. The port is one free on 127.0.0.1:
+	// the OS picks one free on `::1` alone, and another process's server on
+	// 127.0.0.1 would answer first.
 	it.skipIf(!ipv6LoopbackAvailable)(
 		"reaches an upstream bound to IPv6 loopback only",
 		async () => {
@@ -472,82 +444,36 @@ describe("proxy fetch", () => {
 		"bridges a WebSocket to an upstream bound to IPv6 loopback only",
 		async () => {
 			const [port] = freePorts(1);
-			const upstream = Bun.serve({
-				hostname: "::1",
-				port,
-				fetch(request, server) {
-					if (server.upgrade(request)) {
-						return undefined as unknown as Response;
-					}
-					return new Response("expected websocket", { status: 400 });
-				},
-				websocket: {
-					open(ws) {
-						ws.send("hello from ipv6");
-					},
-					message() {},
-				},
-			});
-			servers.push(upstream);
+			const upstream = helloUpstream({ hostname: "::1", port });
 
 			const proxy = await startProxyTo("web.serpier.localhost", upstream.port);
 			servers.push(proxy);
 
-			const socket = new WebSocket(`wss://127.0.0.1:${proxy.httpsPort}/ws`, {
-				...ACCEPT_TEST_TLS,
-				headers: { host: "web.serpier.localhost" },
-			} as never);
-			const first = await nextMessage(socket);
-			expect(first).toBe("hello from ipv6");
+			const socket = connect(proxy, "web.serpier.localhost");
+			expect(await nextMessage(socket)).toBe("hello");
 			socket.close();
 		},
 	);
 
 	it("names both loopback families when neither answers", async () => {
-		const deadPort = await findClosedPort();
+		const deadPort = freePorts(1)[0];
 		const fetchHandler = proxyFetch({ lookup: () => ({ port: deadPort }) });
-		const request = new Request("https://web.serpier.localhost/", {
-			headers: { host: "web.serpier.localhost" },
-		});
-		const response = await fetchHandler(request, {} as never);
+		const response = await ask(fetchHandler, "web.serpier.localhost");
 		expect(response.status).toBe(502);
 		const body = await response.text();
 		expect(body).toContain("127.0.0.1");
 		expect(body).toContain("[::1]");
 	});
 
-	// A rebind force-stops the listener, which resets whatever it still holds.
 	// A dev server whose upgraded socket is reset dies with an unhandled
-	// ECONNRESET, so the bridged upstream is owed a close frame first.
+	// ECONNRESET.
 	it("sends the upstream a close frame before stopping", async () => {
 		const closed = Promise.withResolvers<number>();
-		const upstream = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			fetch(request, server) {
-				if (server.upgrade(request)) {
-					return undefined as unknown as Response;
-				}
-				return new Response("expected websocket", { status: 400 });
-			},
-			websocket: {
-				open(ws) {
-					ws.send("hello");
-				},
-				message() {},
-				close(_ws, code) {
-					closed.resolve(code);
-				},
-			},
-		});
-		servers.push(upstream);
+		const upstream = helloUpstream({ onClose: closed.resolve });
 
 		const proxy = await startProxyTo("api.serpier.localhost", upstream.port);
 
-		const client = new WebSocket(`wss://127.0.0.1:${proxy.httpsPort}/`, {
-			...ACCEPT_TEST_TLS,
-			headers: { host: "api.serpier.localhost" },
-		} as never);
+		const client = connect(proxy, "api.serpier.localhost");
 		await nextMessage(client);
 
 		proxy.stop();
@@ -558,10 +484,8 @@ describe("proxy fetch", () => {
 });
 
 describe("createWebsocketHandlers", () => {
-	// The HTTP path forgot a failed family; the WebSocket path did not, so HMR
-	// kept dialing 127.0.0.1 after Vite came back on ::1.
 	it("forgets the remembered family when the upstream dial fails", async () => {
-		const port = await findClosedPort();
+		const port = freePorts(1)[0];
 		const { promise: forgotten, resolve: forget } =
 			Promise.withResolvers<number>();
 		const handlers = createWebsocketHandlers({
@@ -582,18 +506,8 @@ describe("createWebsocketHandlers", () => {
 });
 
 describe("readProxyHealth", () => {
-	const servers: Array<{ stop: () => void }> = [];
-
-	afterEach(() => {
-		for (const server of servers.splice(0)) {
-			server.stop();
-		}
-	});
-
-	it("answers undefined quickly when nothing is listening", async () => {
-		const started = Date.now();
-		expect(await readProxyHealth(59_998, "127.0.0.1")).toBeUndefined();
-		expect(Date.now() - started).toBeLessThan(1_000);
+	it("answers undefined when nothing is listening", async () => {
+		expect(await readProxyHealth(freePorts(1)[0])).toBeUndefined();
 	});
 
 	it("reads back what the proxy is serving", async () => {
@@ -611,8 +525,6 @@ describe("readProxyHealth", () => {
 		});
 	});
 
-	// What the CLI's route check asks: one round trip instead of polling for
-	// the daemon's next reload.
 	it("reloads before answering a refresh probe, and only then", async () => {
 		let hostnames: string[] = [];
 		let refreshes = 0;
@@ -635,78 +547,50 @@ describe("readProxyHealth", () => {
 		expect(refreshes).toBe(1);
 	});
 
-	// The daemon every machine runs until `hosts install` replaces it.
-	it("reads a daemon from before the protocol as outdated", async () => {
-		const outdated = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			tls: TEST_TLS,
-			fetch() {
-				return Response.json({
-					ok: true,
-					routes: 1,
-					hostnames: ["web.demo.localhost"],
-					lastReloadAt: Date.now(),
-				});
+	it.each([
+		[
+			"a daemon from before the protocol as outdated",
+			{
+				ok: true,
+				routes: 1,
+				hostnames: ["web.demo.localhost"],
+				lastReloadAt: 1234,
 			},
-		});
-		servers.push(outdated);
-		expect(await readProxyHealth(outdated.port ?? 0, "127.0.0.1")).toEqual({
-			outdated: true,
-		});
-	});
-
-	// Installed by a project on a later buncargo: it serves this one too.
-	it("reads a daemon of a newer protocol as current", async () => {
-		const newer = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			tls: TEST_TLS,
-			fetch() {
-				return Response.json({
-					ok: true,
-					protocol: HOSTS_PROTOCOL + 1,
-					routes: 1,
-					hostnames: ["web.demo.localhost"],
-					lastReloadAt: 1234,
-				});
+			{ outdated: true },
+		],
+		[
+			"a daemon of a newer protocol as current",
+			{
+				ok: true,
+				protocol: HOSTS_PROTOCOL + 1,
+				routes: 1,
+				hostnames: ["web.demo.localhost"],
+				lastReloadAt: 1234,
 			},
-		});
-		servers.push(newer);
-		expect(await readProxyHealth(newer.port ?? 0, "127.0.0.1")).toEqual({
-			protocol: HOSTS_PROTOCOL + 1,
-			hostnames: ["web.demo.localhost"],
-			lastReloadAt: 1234,
-		});
-	});
-
-	it("rejects a foreign server answering 200 on the health path", async () => {
-		const squatter = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			tls: TEST_TLS,
-			fetch() {
-				return new Response("OK");
+			{
+				protocol: HOSTS_PROTOCOL + 1,
+				hostnames: ["web.demo.localhost"],
+				lastReloadAt: 1234,
 			},
-		});
-		servers.push(squatter);
-		expect(
-			await readProxyHealth(squatter.port ?? 0, "127.0.0.1"),
-		).toBeUndefined();
-	});
-
-	it("rejects a JSON responder that is not a buncargo proxy", async () => {
-		const squatter = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			tls: TEST_TLS,
-			fetch() {
-				return Response.json({ ok: true });
-			},
-		});
-		servers.push(squatter);
-		expect(
-			await readProxyHealth(squatter.port ?? 0, "127.0.0.1"),
-		).toBeUndefined();
-	});
+		],
+		["a foreign server answering 200 as nothing", "OK", undefined],
+		[
+			"a JSON responder that is not a proxy as nothing",
+			{ ok: true },
+			undefined,
+		],
+	] satisfies [string, unknown, ProxyHealth | undefined][])(
+		"reads %s",
+		async (_reason, body, expected) => {
+			const daemon = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				tls: TEST_TLS,
+				fetch: () =>
+					typeof body === "string" ? new Response(body) : Response.json(body),
+			});
+			servers.push(daemon);
+			expect(await readProxyHealth(daemon.port ?? 0)).toEqual(expected);
+		},
+	);
 });

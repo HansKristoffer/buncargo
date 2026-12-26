@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import { pick } from "hanzio";
+import { once, pick } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import {
 	assertServiceCapabilities,
@@ -51,7 +51,6 @@ import {
 	profileUrlHost,
 } from "../core/runtime-flags";
 import { projectStateFilePath } from "../core/state-paths";
-import { workspaceId } from "../core/workspace-identity";
 import {
 	type AssignedPortTarget,
 	assignedPortTargets,
@@ -62,7 +61,6 @@ import {
 } from "../docker-compose";
 import { planStart, type StartPlan } from "../planning";
 import type {
-	AppConfig,
 	DevEnvironmentTunnelLog,
 	EnvironmentLogSelection,
 	HostsRuntime,
@@ -76,19 +74,11 @@ import type {
 	ResolvedDevConfig,
 	ResolvedLink,
 	ResolvedService,
-	ServiceConfig,
 	SuffixedEnvironmentOptions,
 } from "../types";
 import { logEnvironmentInfo } from "./logging";
 import { allocateReclaiming } from "./port-reclaim";
 import { type StatusOutput, TERMINAL_OUTPUT } from "./status-output";
-
-/**
- * A config's services and apps with their keys unknown. The modules here read
- * the config this way; `createDevEnvironment` applies the typed view once.
- */
-export type AnyServices = Record<string, ServiceConfig>;
-export type AnyApps = Record<string, AppConfig>;
 
 /** The apps and services a run selected, `requiredApps` and dependencies expanded. */
 export interface StartSelection {
@@ -221,10 +211,8 @@ export interface DevEnvContext {
 	onSecretsWait?: (ms: number) => void;
 	/** The active egress-guard proxy while servers are running, else undefined. */
 	readonly egressProxy: EgressGuardProxy | undefined;
-	/** Register (or replace) the active egress-guard proxy owned by this run. */
+	/** Make `proxy` this run's egress guard, or none, closing the one it replaces. */
 	setEgressProxy(proxy: EgressGuardProxy | undefined): Promise<void>;
-	/** Stop any active egress-guard proxy owned by this run. */
-	closeEgressProxy(): Promise<void>;
 	/** Where the lifecycle reports its progress; see {@link StatusOutput}. */
 	output: StatusOutput;
 	logInfo(
@@ -234,11 +222,7 @@ export interface DevEnvContext {
 	): void;
 }
 
-/**
- * A suffixed environment's compose file beside the configured one: the
- * suffix before the extension. A shared file would let `ci` overwrite the dev
- * stack's model, and fail where it is written only when missing.
- */
+/** A suffixed environment's compose file beside the configured one: the suffix before the extension. */
 function suffixedComposeFile(
 	root: string,
 	generatedFile: string | undefined,
@@ -269,8 +253,8 @@ export function withSelectedApps(
 }
 
 /** The key a selection is compared by: the same apps and services, in the same order. */
-function selectionKey(plan: StartPlan) {
-	return JSON.stringify([plan.appNames, plan.requiredServiceKeys]);
+function selectionKey(selection: StartSelection) {
+	return JSON.stringify([selection.appNames, selection.requiredServiceKeys]);
 }
 
 export function createDevEnvContext(
@@ -288,10 +272,8 @@ export function createDevEnvContext(
 	const { worktree, worktreeSuffix, projectSuffix, projectName, localIp } =
 		view;
 	const { inputEnv, envOverrides, services, apps } = view;
-	// A suffixed environment (`withSuffix`, `buncargo ci`) is a second stack in
-	// the same checkout: it gets its own compose file and never persists its
-	// ports, or it would overwrite the ones the checkout's own `dev` run and
-	// every `exec`/`env` read.
+	// A suffixed environment is a second stack in the same checkout: sharing the
+	// compose file would let it overwrite the dev stack's model.
 	const docker = suffix
 		? {
 				...config.docker,
@@ -307,21 +289,14 @@ export function createDevEnvContext(
 		flag: options.containerRuntime,
 		docker: config.docker,
 	};
-	let resolvedRuntime: ContainerRuntimeAdapter | undefined;
-	const runtime = () => {
-		resolvedRuntime ??= resolveContainerRuntime(runtimeSelection);
-		return resolvedRuntime;
-	};
-	let selectedServiceKeys: readonly string[] = [];
+	const runtime = once(() => resolveContainerRuntime(runtimeSelection));
+	const projectNode = once(() =>
+		resolveProjectNode(root, process.env, process.platform),
+	);
 	let startSelection: StartSelection | undefined;
-	let preparedSelection: string | undefined;
 	let activeEgressProxy: EgressGuardProxy | undefined;
-	let projectNode: ProjectNode | undefined;
 
-	/**
-	 * A suffixed environment, or any in CI, gives its port block back when it
-	 * ends; a developer's dev checkout keeps its block while stopped.
-	 */
+	/** See `OffsetClaim.throwaway`. */
 	const throwaway = () => suffix !== undefined || isCI();
 	let portPlan = view.portPlan;
 	const portMap = portPlan.ports;
@@ -393,21 +368,10 @@ export function createDevEnvContext(
 		refreshUrls();
 	}
 
-	let cachedPlan: { selection: string; plan: StartPlan } | undefined;
-	function getStartPlan(
+	const getStartPlan = (
 		onlyApps?: string[],
 		onlyServices?: readonly string[],
-	): StartPlan {
-		const selection = JSON.stringify([onlyApps ?? null, onlyServices ?? null]);
-		if (cachedPlan?.selection !== selection) {
-			cachedPlan = {
-				selection,
-				plan: planStart(apps, services, { onlyApps, onlyServices }),
-			};
-		}
-
-		return cachedPlan.plan;
-	}
+	): StartPlan => planStart(apps, services, { onlyApps, onlyServices });
 
 	/** What every allocation of a plan passes; callers add what it writes and how it probes. */
 	function allocationInput(
@@ -436,16 +400,14 @@ export function createDevEnvContext(
 
 	return {
 		get projectNode() {
-			if (config.node !== "project") return undefined;
-			projectNode ??= resolveProjectNode(root, process.env, process.platform);
-			return projectNode;
+			return config.node === "project" ? projectNode() : undefined;
 		},
 		ownedServerPids: {},
 		captured: {},
 		inputEnv,
 		envOverrides,
 		get selectedServiceKeys() {
-			return selectedServiceKeys;
+			return startSelection?.requiredServiceKeys ?? [];
 		},
 		get selection() {
 			return startSelection;
@@ -495,7 +457,6 @@ export function createDevEnvContext(
 				// A later start() on this environment allocates and claims again,
 				// and nothing (Prisma's `allocate`) reads the released block as its
 				// own.
-				preparedSelection = undefined;
 				startSelection = undefined;
 			};
 		},
@@ -503,10 +464,13 @@ export function createDevEnvContext(
 			signal?.throwIfAborted();
 			const plan = getStartPlan(onlyApps, onlyServices);
 			const selection = selectionKey(plan);
+			const isPrepared = () =>
+				startSelection !== undefined &&
+				selectionKey(startSelection) === selection;
 
 			// The CLI prepares before touching hosts; lifecycle.start reaches this
 			// again. Reuse that allocation rather than probing the same run twice.
-			if (selection === preparedSelection) return;
+			if (isPrepared()) return;
 
 			const { appNames, requiredServiceKeys } = plan;
 			// App-only starts never need a container runtime.
@@ -519,9 +483,9 @@ export function createDevEnvContext(
 				);
 			}
 
-			const allocate = (getOwner?: PortOwnerSnapshot["owner"]) => {
+			const allocate = (getOwner: PortOwnerSnapshot["owner"]) => {
 				// A second caller may have finished while the snapshot was loading.
-				if (preparedSelection === selection) return;
+				if (isPrepared()) return;
 				portPlan = allocatePortBlock({
 					...allocationInput(plan, selectedRuntime),
 					// Every environment claims its offset, so parallel suffixed runs
@@ -537,20 +501,18 @@ export function createDevEnvContext(
 
 				// Published only with its block: an allocation that threw (the range
 				// is full) selected nothing that a caller could read as allocated.
-				selectedServiceKeys = requiredServiceKeys;
 				startSelection = { appNames, requiredServiceKeys };
-				preparedSelection = selection;
 			};
 
-			const claimBlock = (getOwner?: PortOwnerSnapshot["owner"]) =>
+			const claimBlock = (getOwner: PortOwnerSnapshot["owner"]) =>
 				allocateReclaiming(
 					() => allocate(getOwner),
 					gcDeletedOffsetClaims,
 					signal,
 				);
 
-			// An explicit offset skips owner lookups altogether.
-			if (portOffsetOverride() !== undefined) return claimBlock();
+			// Nothing probes an explicit offset's ports.
+			if (portOffsetOverride() !== undefined) return claimBlock(() => null);
 
 			// Fast path: locally bind-probe this checkout's candidate block first
 			// (~1 ms). When every port binds cleanly, or this project's own
@@ -641,7 +603,7 @@ export function createDevEnvContext(
 		inspectLinks() {
 			return resolveLiveLinksSync(root, config.links).inspections;
 		},
-		workspaceId: workspaceId(root),
+		workspaceId: view.workspaceId,
 		get portOffset() {
 			return portPlan.offset;
 		},
@@ -668,11 +630,6 @@ export function createDevEnvContext(
 			if (previous && previous !== proxy) {
 				await previous.close();
 			}
-		},
-		async closeEgressProxy() {
-			const current = activeEgressProxy;
-			activeEgressProxy = undefined;
-			if (current) await current.close();
 		},
 		output: TERMINAL_OUTPUT,
 
@@ -790,7 +747,7 @@ export function createDevEnvContext(
 							config: app,
 							port: portMap[name],
 							root,
-							workspaceId: workspaceId(root),
+							workspaceId: view.workspaceId,
 						});
 						if (hint) return hint;
 					}

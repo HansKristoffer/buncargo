@@ -1,23 +1,10 @@
 import { typedSwitch } from "hanzio";
 import type {
-	AppConfig,
-	ComputedPorts,
-	ComputedUrls,
 	EnvValues,
-	EnvVarsBuilder,
-	EnvVarsContext,
 	ResolvedService,
-	ResolvedServices,
-	ServiceConfig,
 	ServiceEnvValueSource,
 } from "../types";
-import {
-	envName,
-	type PortMap,
-	toPortMap,
-	toUrlMap,
-	type UrlMap,
-} from "./ports";
+import { envName, type PortMap, type UrlMap } from "./ports";
 
 function getServiceEnvValue(
 	serviceKey: string,
@@ -37,18 +24,13 @@ function getServiceEnvValue(
 	);
 }
 
-export function buildSharedEnvValues<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(input: {
+export function buildSharedEnvValues(input: {
 	projectName: string;
 	production?: boolean;
-	services: ResolvedServices<TServices>;
-	ports: ComputedPorts<TServices, TApps>;
-	urls: ComputedUrls<TServices, TApps>;
-	/** Only iterated, so the widest read-only shape a caller can hold is enough. */
-	loopbackUrls?: Readonly<Record<string, string>>;
-	/** Only iterated, so the widest read-only shape a caller can hold is enough. */
+	services: Readonly<Record<string, ResolvedService>>;
+	ports: PortMap;
+	urls: UrlMap;
+	loopbackUrls: UrlMap;
 	publicUrls: Readonly<Record<string, string | undefined>>;
 }): EnvValues {
 	const {
@@ -61,25 +43,22 @@ export function buildSharedEnvValues<
 		publicUrls,
 	} = input;
 
-	const portMap = toPortMap(ports);
-	const urlMap = toUrlMap(urls);
-
 	const sharedEnv: EnvValues = {
 		COMPOSE_PROJECT_NAME: projectName,
 		NODE_ENV: production ? "production" : "development",
 	};
 
-	for (const [name, port] of Object.entries(portMap)) {
+	for (const [name, port] of Object.entries(ports)) {
 		sharedEnv[`${envName(name)}_PORT`] = port;
 	}
 
-	for (const [name, url] of Object.entries(urlMap)) {
+	for (const [name, url] of Object.entries(urls)) {
 		sharedEnv[`${envName(name)}_URL`] = url;
 	}
 
 	// Emitted alongside `<NAME>_URL` so a process handed a named HTTPS URL it
 	// cannot verify still has the loopback address to fall back to.
-	for (const [name, url] of Object.entries(loopbackUrls ?? {})) {
+	for (const [name, url] of Object.entries(loopbackUrls)) {
 		sharedEnv[`${envName(name)}_LOOPBACK_URL`] = url;
 	}
 
@@ -89,11 +68,9 @@ export function buildSharedEnvValues<
 		}
 	}
 
-	for (const [serviceKey, service] of Object.entries<ResolvedService>(
-		services,
-	)) {
+	for (const [serviceKey, service] of Object.entries(services)) {
 		for (const [varName, source] of Object.entries(service.env)) {
-			const value = getServiceEnvValue(serviceKey, source, portMap, urlMap);
+			const value = getServiceEnvValue(serviceKey, source, ports, urls);
 			if (value !== undefined) {
 				sharedEnv[varName] = value;
 			}
@@ -105,26 +82,6 @@ export function buildSharedEnvValues<
 	}
 
 	return sharedEnv;
-}
-
-export function mergeSharedEnvWithOverlay<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	shared: EnvValues,
-	overlay: EnvVarsBuilder<TServices, TApps> | undefined,
-	ports: ComputedPorts<TServices, TApps>,
-	urls: ComputedUrls<TServices, TApps>,
-	ctx: EnvVarsContext<TServices, TApps>,
-): EnvValues {
-	if (!overlay) {
-		return shared;
-	}
-
-	return {
-		...shared,
-		...overlay(ports, urls, ctx),
-	};
 }
 
 /**

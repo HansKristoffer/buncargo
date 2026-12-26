@@ -7,12 +7,8 @@ import type { PtyApp } from "./pty-app";
  * name, so it is required. Lazily, too: only the TUI needs it, and every
  * library consumer reaches this module through `startDevServers`.
  */
-let xterm: typeof import("@xterm/headless") | undefined;
 function loadXterm(): typeof import("@xterm/headless") {
-	xterm ??= createRequire(import.meta.url)(
-		"@xterm/headless",
-	) as typeof import("@xterm/headless");
-	return xterm;
+	return createRequire(import.meta.url)("@xterm/headless");
 }
 
 /**
@@ -36,20 +32,15 @@ export const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const CALM_COMMITS = 3;
 
 /**
- * One app's virtual terminal: xterm.js without a browser, fed by the app's
- * pseudo-terminal. The TUI draws its buffer; this class also turns the screen
+ * One app's virtual terminal, which the TUI draws and which turns the screen
  * back into plain lines for the Overview and the log file.
  *
- * A full-screen app's output is a screen, not lines, so only *committed* rows
- * become lines. An app that redraws (Ink's live footer, a spinner) moves its
- * cursor up over the rows it redraws; rows that far above the cursor are held
- * back, and a row the app went back and rewrote is sent again only if its
- * text changed. A log line printed above a footer therefore lands once the
- * footer is drawn below it, and the footer itself only when the app exits.
- * The alternate screen is never fed; its last state is, at exit.
+ * Only *committed* rows become lines: rows an app redraws (Ink's live footer, a
+ * spinner) are held back, and a rewritten one is sent again only if its text
+ * changed. The alternate screen is never fed; its last state is, at exit.
  *
- * Known ceiling: the very first frame of a live footer looks like plain lines
- * (nothing has been redrawn yet), so its top rows can appear once.
+ * Known ceiling: the very first frame of a live footer looks like plain lines,
+ * so its top rows can appear once.
  */
 export class AppScreen {
 	readonly term: Terminal;

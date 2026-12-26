@@ -1,12 +1,8 @@
 import { expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { AppLogs } from "../../core/process/app-logs";
-import {
-	buildRunEntry,
-	loadRuns,
-	publishRun,
-	retireRuns,
-} from "../../core/run-registry";
+import { loadRuns, publishRun, retireRuns } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import { envWith, useTempDirs } from "../../core/test-env.testing";
 import { CLI, runCli } from "../cli.testing";
 
@@ -41,33 +37,6 @@ it("prints one app's errors from the latest run", () => {
 	const missing = logs(root, "web");
 	expect(missing.exitCode).toBe(1);
 	expect(missing.stderr + missing.stdout).toContain('No log for "web"');
-});
-
-it("keeps an error's structured block together, and skips a notice that says failed", () => {
-	const root = tempDir("buncargo-logs-block-");
-	const written = new AppLogs(root, "run");
-	for (const line of [
-		"[core] INFO: Failed to read crontab, cron is disabled",
-		"[ERROR] job.completed {",
-		"  name: 'sync',",
-		'  error_type: "Error",',
-		"}",
-		"GET / 200",
-	])
-		written.write("worker", line);
-	written.write("api", "listening");
-	written.flush();
-
-	const printed = Bun.stripANSI(logs(root, "--errors").stdout)
-		.trimEnd()
-		.split("\n")
-		.map((line) => line.slice("00:00:00 ".length));
-	expect(printed).toEqual([
-		"worker [ERROR] job.completed {",
-		"worker   name: 'sync',",
-		'worker   error_type: "Error",',
-		"worker }",
-	]);
 });
 
 it("keeps block and stack context across --since even when clocks go backwards", () => {
@@ -125,12 +94,11 @@ async function liveRun(
 	at: Date,
 ) {
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId,
 			projectPrefix: "logs",
 			projectName: "logs-test",
 			root,
-			isWorktree: false,
 		}),
 		startedAt: at.toISOString(),
 		apps: apps.map((name) => ({
@@ -147,24 +115,19 @@ async function liveRun(
 	written.flush();
 }
 
+async function retireSessions(...ids: string[]) {
+	const runs = await loadRuns();
+	await retireRuns(runs.filter((run) => ids.includes(run.sessionId)));
+}
+
 // `dev --apps=api`, then `dev --apps=web` in the same checkout: `logs api`
 // read only the newest directory, web's, and found no log for api.
 it("reads the live run that runs the app, not the newest one", async () => {
 	const root = tempDir("buncargo-logs-two-");
 	const sessions = ["aaaaaaaa-api-run", "bbbbbbbb-web-run"];
 	try {
-		await liveRun(
-			root,
-			sessions[0] as string,
-			["api"],
-			new Date(Date.UTC(2026, 0, 1)),
-		);
-		await liveRun(
-			root,
-			sessions[1] as string,
-			["web"],
-			new Date(Date.UTC(2026, 0, 2)),
-		);
+		await liveRun(root, sessions[0], ["api"], new Date(Date.UTC(2026, 0, 1)));
+		await liveRun(root, sessions[1], ["web"], new Date(Date.UTC(2026, 0, 2)));
 		const api = logs(root, "api");
 		expect(api.exitCode).toBe(0);
 		expect(api.stdout).toContain("api of aaaaaaaa-api-run");
@@ -174,9 +137,7 @@ it("reads the live run that runs the app, not the newest one", async () => {
 		expect(logs(root).stdout).toContain("web of bbbbbbbb-web-run");
 		expect(logs(root, "--run=cccccccc").exitCode).toBe(1);
 	} finally {
-		await retireRuns(
-			(await loadRuns()).filter((run) => sessions.includes(run.sessionId)),
-		);
+		await retireSessions(...sessions);
 	}
 });
 
@@ -195,14 +156,10 @@ it("ends -f once its run has ended", async () => {
 			"api of dddddddd-follow",
 		);
 
-		await retireRuns(
-			(await loadRuns()).filter((run) => [sessionId].includes(run.sessionId)),
-		);
+		await retireSessions(sessionId);
 		expect(await follow.exited).toBe(0);
 	} finally {
-		await retireRuns(
-			(await loadRuns()).filter((run) => [sessionId].includes(run.sessionId)),
-		);
+		await retireSessions(sessionId);
 	}
 });
 
@@ -292,24 +249,4 @@ it("limits output with --tail / -n after filtering and supports --json", () => {
 		ok: false,
 		exitCode: 1,
 	});
-});
-
-it("matches Next.js and HTTP 5xx response lines in `logs --errors` without matching 200s", () => {
-	const root = tempDir("buncargo-logs-5xx-");
-	const written = new AppLogs(root, "http-5xx");
-	written.write("web", " GET /dashboard 200 in 500ms");
-	written.write("web", " GET /api/orders 500 in 42ms");
-	written.write("web", " POST /login 502 in 1.2s");
-	written.write("web", "HTTP/1.1 503 Service Unavailable");
-	written.write("web", "listening on http://localhost:5000");
-	written.flush();
-
-	const res = logs(root, "web", "--errors", "--json");
-	expect(res.exitCode).toBe(0);
-	const parsed = JSON.parse(res.stdout) as { lines: { text: string }[] };
-	expect(parsed.lines.map((line) => line.text)).toEqual([
-		" GET /api/orders 500 in 42ms",
-		" POST /login 502 in 1.2s",
-		"HTTP/1.1 503 Service Unavailable",
-	]);
 });

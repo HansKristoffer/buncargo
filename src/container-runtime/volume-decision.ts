@@ -2,13 +2,12 @@
  * Whether one volume may be proposed for removal.
  *
  * A volume is the database, so it needs positive evidence, never an absence
- * of it: this user's state must name the volume's project, and the checkout
- * that named it must be confirmed deleted. An idle checkout has no container
- * and no run, and its claim in `offsets.json` is the only thing saying its
- * volume is in use: read as absence, a claims file that cannot be read would
- * make every idle checkout's database look orphaned.
+ * of it: a port claim must name its project, and that claim's checkout must be
+ * confirmed deleted. Only the claim says an idle checkout's volume is in use,
+ * so claims that cannot be read must propose nothing.
  */
 
+import { formatDuration } from "../core/style";
 import type { BuncargoVolume } from "../types";
 
 /** A checkout a port claim names, and whether its directory is confirmed gone. */
@@ -117,10 +116,5 @@ export function formatSpan(ms: number): string {
 		if (ms >= size && ms % size === 0) return `${ms / size}${unit}`;
 	}
 
-	return wholeSeconds(ms);
-}
-
-/** `90s`: whole seconds, rounded up. */
-export function wholeSeconds(ms: number): string {
-	return `${Math.ceil(ms / 1000)}s`;
+	return formatDuration(ms);
 }

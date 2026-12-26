@@ -12,11 +12,8 @@ export function getWatchdogLogFile(): string {
 }
 
 /**
- * The lock a running watchdog holds for its whole life.
- *
- * Held rather than polled, so "is one already running?" is a try-acquire
- * rather than a pid file that a `kill -9` leaves lying. The kernel releases
- * it on death, including a death no handler saw.
+ * The lock a running watchdog holds for its whole life. The kernel releases it
+ * on any death, unlike a pid file, which a `kill -9` leaves lying.
  */
 export function getWatchdogLockFile(): string {
 	return `${getWatchdogPidFile()}.runner`;
@@ -24,14 +21,8 @@ export function getWatchdogLockFile(): string {
 
 /**
  * Held by a caller while it starts a watchdog, so only one ever does, and by
- * a runner while it exits (`exitUnlessClaimed`).
- *
- * Distinct from the runner's own lock, and it has to be: the runner holds
- * that one for its whole life, so a spawner cannot keep it across the spawn
- * without deadlocking the process it just started. Without this second file
- * two callers each spawn a runner, and the loser, which exits silently on
- * the lock it cannot get, can instead start *after* the winner has been
- * stopped, and quietly become the watchdog nobody asked for.
+ * a runner while it exits (`exitUnlessClaimed`). Not the runner's own lock:
+ * a spawner holding that would deadlock the process it just started.
  */
 export function getWatchdogSpawnLockFile(): string {
 	return `${getWatchdogPidFile()}.spawn`;
@@ -39,23 +30,12 @@ export function getWatchdogSpawnLockFile(): string {
 
 /**
  * How long a crashed run's containers are kept before they are reclaimed.
- *
- * Reached only once the owning process is gone without releasing, so it
- * covers a crash rather than a clean exit. Counted from a `lost` lifecycle's
- * `at`, which the sweep stamps the first time it notices: one write per crash,
- * and none while runs are healthy. Not from `updatedAt`, which a quiet run may
- * not have written for hours.
+ * Counted from a `lost` lifecycle's `at`, never from `updatedAt`, which a
+ * quiet run may not have written for hours.
  */
 export const WATCHDOG_OWNER_DEAD_GRACE_MS = 15_000;
 
-/**
- * How often the watchdog sweeps.
- *
- * The shortest window it has to resolve is the crash grace above, so a
- * shorter period buys nothing: a stack removed 30s after its owner died
- * rather than 15s costs nobody anything, and this process runs forever on an
- * otherwise idle machine.
- */
+/** How often the watchdog sweeps. */
 export const WATCHDOG_POLL_INTERVAL_MS = 30_000;
 
 /**

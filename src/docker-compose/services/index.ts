@@ -9,7 +9,6 @@ import type {
 import type { DockerServicePreset } from "./define-docker-service";
 
 export type {
-	DockerServicePreset,
 	PresetServiceCredentialOptions,
 	PresetServiceSecondaryPortOptions,
 	PresetServiceSharedOptions,

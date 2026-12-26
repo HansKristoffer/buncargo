@@ -1,4 +1,3 @@
-import { getErrorMessage } from "hanzio";
 import { isContainerLive } from "../container-runtime/container-state";
 import { cliFailure } from "../container-runtime/runtime-cli";
 import type {
@@ -11,28 +10,27 @@ import { listDockerContainersAsync } from "./containers";
 
 /**
  * Listing and removing Compose projects' resources, for
- * `buncargo prune --project`.
- *
- * By Compose's own project label rather than buncargo's: a stack's volumes
- * carry no buncargo label (see `volumes.ts`), and a container in a project
- * that lacks one is exactly what the prune has to notice and leave alone.
- * Containers come from the one `docker ps` listing; volumes and networks are
- * listed by that label, anonymous volumes included.
+ * `buncargo prune --project`. By Compose's own project label: volumes carry
+ * none of buncargo's, and a container without one is what the prune has to
+ * notice and leave alone.
  */
 
 const PROJECT = '{{.Label "com.docker.compose.project"}}';
-const FILTER = ["--filter", "label=com.docker.compose.project"];
 
-async function resourcesAsync(
+/** Every Compose project's volumes or networks, or exactly `project`'s. */
+export async function listDockerComposeResources(
 	command: "volume" | "network",
 	binary?: string,
+	{ project, signal }: { project?: string; signal?: AbortSignal } = {},
 ): Promise<ComposeProjectResource[]> {
-	const args = [command, "ls", ...FILTER, "--format", `{{.Name}}\t${PROJECT}`];
-	const result = await runDockerAsync(binary, args, { timeoutMs: 30_000 });
-	if (!result.ok) {
-		const reason = result.stderr.trim() || `exit ${result.exitCode}`;
-		throw new Error(`docker ${command} failed: ${reason}`);
-	}
+	const label = "label=com.docker.compose.project";
+	const filter = project === undefined ? label : `${label}=${project}`;
+	const result = await runDockerAsync(
+		binary,
+		[command, "ls", "--filter", filter, "--format", `{{.Name}}\t${PROJECT}`],
+		{ signal, timeoutMs: 30_000 },
+	);
+	if (!result.ok) throw new Error(cliFailure(result, `docker ${command} ls`));
 
 	return result.stdout
 		.trim()
@@ -47,11 +45,9 @@ export async function listDockerComposeProjectResources(
 	binary?: string,
 ): Promise<ComposeProjectResources> {
 	const [containers, volumes, networks] = await Promise.all([
-		listDockerContainersAsync(binary, { timeoutMs: 30_000 }).catch((error) => {
-			throw new Error(`docker ps failed: ${getErrorMessage(error)}`);
-		}),
-		resourcesAsync("volume", binary),
-		resourcesAsync("network", binary),
+		listDockerContainersAsync(binary, { timeoutMs: 30_000 }),
+		listDockerComposeResources("volume", binary),
+		listDockerComposeResources("network", binary),
 	]);
 	return {
 		containers: containers.flatMap(({ id, state, labels }) =>

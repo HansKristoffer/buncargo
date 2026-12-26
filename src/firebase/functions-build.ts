@@ -5,38 +5,30 @@
  * read it as steps of the `firebase` app.
  */
 
-import {
-	type Dirent,
-	readdirSync,
-	readFileSync,
-	type Stats,
-	statSync,
-} from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isRecord, toError } from "hanzio";
+import { compileIgnoreMatcher, watchApp } from "../core/process/app-watch";
 import {
 	readJsonDocumentSync,
 	writeFileAtomicSync,
 } from "../core/registry-file";
 import { formatWarn } from "../core/style";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	ExecResult,
 	HookContext,
 	IntegrationAppReadyContext,
-	ServiceConfig,
 } from "../types";
 import type { FunctionsReloadTracker } from "./reload-tracker";
 
 /** A command, as a shell line or an argv. */
 type Command = string | readonly string[];
 
-/** What runs a functions build: the `beforeServers` context's `exec`. */
-type FunctionsBuildExec = HookContext<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->["exec"];
+/** What runs a functions build: the `beforeApp` context's `exec`. */
+type FunctionsBuildExec = HookContext<AnyServices, AnyApps>["exec"];
 
 /** How the Cloud Functions bundle the emulator loads gets built. */
 export interface FirebaseFunctionsBuildOptions {
@@ -88,11 +80,7 @@ export function summaryLine(lines: readonly string[]): string | undefined {
 /** A functions build that exited non-zero; the message ends with its output's tail. */
 class FunctionsBuildFailed extends Error {
 	readonly exitCode: number;
-	/**
-	 * For a one-line step: the last line it printed that names an error,
-	 * else its last line. Build tools end on a hint (Nx: "run the command
-	 * with --verbose"), with the error a few lines up.
-	 */
+	/** For a one-line step: build tools end on a hint, the error a few lines up. */
 	readonly lastLine: string | undefined;
 
 	constructor(command: Command, result: ExecResult) {
@@ -172,164 +160,73 @@ export async function buildFunctions(
 	if (!upToDate) await runBuild(plan, plan.build.command, fingerprint, signal);
 }
 
-const SKIPPED_WATCH_DIRS = new Set(["node_modules", ".git", ".buncargo"]);
-const MAX_HASHED_FILE_BYTES = 2 * 1024 * 1024;
-/** Only trust cached file digests for files untouched for at least this long. */
-const DIGEST_CACHE_SETTLE_MS = 1000;
-const MAX_DIGEST_CACHE_ENTRIES = 20_000;
+/** What a build reads and writes, as {@link FunctionsBuildPlan} names it. */
+type BuildInputs = Pick<FunctionsBuildPlan, "build" | "watchDir" | "outputDir">;
 
-interface CachedFileDigest {
-	readonly size: number;
-	readonly mtimeMs: number;
-	readonly ctimeMs: number;
-	readonly ino: number;
-	readonly digest: Uint8Array;
-}
-
-const fileDigestCache = new Map<string, CachedFileDigest>();
-
-function toPosixRelative(from: string, to: string): string {
-	const rel = relative(from, to);
-	return sep === "\\" ? rel.replaceAll("\\", "/") : rel;
-}
-
-function compareCodeUnits(a: string, b: string): number {
-	return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function fileContentDigest(
-	absPath: string,
-	stat: Stats,
-	safeBeforeMs: number,
-): Uint8Array {
-	const settled = stat.mtimeMs < safeBeforeMs && stat.ctimeMs < safeBeforeMs;
-	const cached = settled ? fileDigestCache.get(absPath) : undefined;
-	const cacheHit =
-		cached !== undefined &&
-		cached.size === stat.size &&
-		cached.mtimeMs === stat.mtimeMs &&
-		cached.ctimeMs === stat.ctimeMs &&
-		cached.ino === stat.ino;
-	if (cacheHit) return cached.digest;
-
-	const digest = new Bun.CryptoHasher("sha256")
-		.update(readFileSync(absPath))
-		.digest();
-	// Only cache files whose timestamps have settled past the filesystem clock
-	// granularity window so a same-ms overwrite can never poison later runs.
-	if (settled) {
-		if (fileDigestCache.size >= MAX_DIGEST_CACHE_ENTRIES) {
-			fileDigestCache.clear();
-		}
-		fileDigestCache.set(absPath, {
-			size: stat.size,
-			mtimeMs: stat.mtimeMs,
-			ctimeMs: stat.ctimeMs,
-			ino: stat.ino,
-			digest,
-		});
-	}
-	return digest;
+/**
+ * Globs, relative to `watchDir`, of what is no input. The build's output,
+ * `.env` included, is written into the source folder: watched, every build
+ * would start the next.
+ */
+function ignoredInputs({ build, watchDir, outputDir }: BuildInputs): string[] {
+	const output = relative(watchDir, outputDir);
+	return [...(build.watch?.ignore ?? []), `${output}/**`];
 }
 
 /**
- * Compute a deterministic fingerprint of `functionsBuild` inputs under
- * `watch.paths` (plus command, cwd, and env). Returns `undefined` when
- * `watch.paths` is unset, because the build inputs are not declared.
+ * A hash of what `functionsBuild` reads: the files under `watch.paths`, the
+ * command, cwd and env. `undefined`, so the build runs, when the inputs are
+ * not declared or one could not be read.
  */
-export function computeFunctionsBuildFingerprint(input: {
-	readonly build: FirebaseFunctionsBuildOptions;
-	readonly watchDir: string;
-	readonly outputDir: string;
-}): string | undefined {
-	const watchPaths = input.build.watch?.paths;
-	if (!watchPaths?.length) return undefined;
-
-	const outputRel = toPosixRelative(input.watchDir, input.outputDir);
-	const ignoreGlobs = (input.build.watch?.ignore ?? []).map(
-		(pattern) => new Bun.Glob(pattern),
+export function computeFunctionsBuildFingerprint(
+	input: BuildInputs,
+): string | undefined {
+	const { build, watchDir, outputDir } = input;
+	const watchPaths = (build.watch?.paths ?? []).map((path) =>
+		resolve(watchDir, path),
 	);
+	if (watchPaths.length === 0) return undefined;
 
-	const isIgnored = (relPath: string): boolean => {
-		if (relPath === outputRel || relPath.startsWith(`${outputRel}/`)) {
-			return true;
-		}
-		return ignoreGlobs.some((glob) => glob.match(relPath));
-	};
-
-	const isIgnoredDir = (relPath: string): boolean =>
-		isIgnored(relPath) || isIgnored(`${relPath}/`);
-
-	// Map absPath -> POSIX relPath so overlapping watchPaths deduplicate
-	// without recomputing `relative()` during sort or hashing.
-	const files = new Map<string, string>();
-	const walkDir = (absDir: string, relDir: string): void => {
-		let entries: Dirent[];
-		try {
-			entries = readdirSync(absDir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
-			if (entry.isSymbolicLink()) continue;
-			const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
-			if (entry.isDirectory()) {
-				if (SKIPPED_WATCH_DIRS.has(entry.name)) continue;
-				if (isIgnoredDir(childRel)) continue;
-				walkDir(join(absDir, entry.name), childRel);
-			} else if (entry.isFile()) {
-				if (isIgnored(childRel)) continue;
-				files.set(join(absDir, entry.name), childRel);
-			}
+	const ignored = compileIgnoreMatcher(ignoredInputs(input), []);
+	// By name, below a watch path: one declared inside `node_modules` counts.
+	const skipped = compileIgnoreMatcher();
+	// A set, because watch paths may overlap.
+	const files = new Set<string>();
+	const walk = (dir: string): void => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name);
+			// Before descending: an ignored folder can hold thousands of files.
+			if (skipped(entry.name) || ignored(relative(watchDir, path))) continue;
+			if (entry.isDirectory()) walk(path);
+			else if (entry.isFile()) files.add(path);
 		}
 	};
-
-	for (const entry of watchPaths) {
-		const absPath = resolve(input.watchDir, entry);
-		let stat: Stats;
-		try {
-			stat = statSync(absPath);
-		} catch {
-			continue;
-		}
-		const relPath = toPosixRelative(input.watchDir, absPath);
-		if (stat.isFile()) {
-			if (!isIgnored(relPath)) files.set(absPath, relPath);
-		} else if (stat.isDirectory()) {
-			// `""` is the watched folder itself, whatever it holds.
-			if (relPath === "" || !isIgnoredDir(relPath)) walkDir(absPath, relPath);
-		}
-	}
-
-	const sorted = [...files].sort(([, a], [, b]) => compareCodeUnits(a, b));
 
 	const hasher = new Bun.CryptoHasher("sha256");
 	hasher.update(
 		JSON.stringify({
-			command: input.build.command,
-			cwd: input.build.cwd ?? ".",
-			env: Object.entries(input.build.env ?? {}).sort(([a], [b]) =>
-				compareCodeUnits(a, b),
-			),
-			outputDir: input.outputDir,
+			command: build.command,
+			cwd: build.cwd ?? ".",
+			env: Object.entries(build.env ?? {}).sort(),
+			outputDir,
 		}),
 	);
 
-	const safeBeforeMs = Date.now() - DIGEST_CACHE_SETTLE_MS;
-	for (const [absPath, relPath] of sorted) {
-		try {
-			const stat = statSync(absPath);
-			hasher.update(`\0file:${relPath}\0${stat.size}\0`);
-			if (stat.size <= MAX_HASHED_FILE_BYTES) {
-				hasher.update(fileContentDigest(absPath, stat, safeBeforeMs));
-			} else {
-				hasher.update(String(stat.mtimeMs));
-			}
-		} catch {
-			return undefined;
+	try {
+		for (const path of watchPaths) {
+			// The watched folder itself (`""`) counts, whatever the globs say.
+			if (path !== watchDir && ignored(relative(watchDir, path))) continue;
+			const stat = statSync(path, { throwIfNoEntry: false });
+			if (stat?.isDirectory()) walk(path);
+			else if (stat?.isFile()) files.add(path);
 		}
+		for (const path of [...files].sort()) {
+			const content = readFileSync(path);
+			hasher.update(`\0file:${path}\0${content.length}\0`).update(content);
+		}
+	} catch {
+		return undefined;
 	}
-
 	return hasher.digest("hex");
 }
 
@@ -362,13 +259,11 @@ interface FunctionsWatchInput {
 }
 
 /**
- * `functionsBuild.watch`: rebuild on change for as long as this emulator
- * process runs (`app.signal`), one build at a time, a change during a build
- * queueing one more. Each build is followed by the `.env`. Its start and end
- * are steps of the `firebase` app (`app.step`), and so is the reload that
- * read its output ("functions reloaded", {@link FunctionsReloadTracker}).
- * Where the emulator cannot see the change (`reloadProblem`), a successful
- * rebuild restarts the suite when its data is kept.
+ * `functionsBuild.watch`: rebuild on change while this emulator process runs
+ * (`app.signal`), one build at a time, a change during a build queueing one
+ * more. Builds and the reloads that read them are steps of the `firebase`
+ * app. Where the emulator cannot see the change (`reloadProblem`), a rebuild
+ * restarts the suite when its data is kept.
  */
 export function watchFunctions(
 	app: IntegrationAppReadyContext,
@@ -377,7 +272,7 @@ export function watchFunctions(
 	const { signal, step } = app;
 	const { plan, run } = input;
 	const { watch } = plan.build;
-	if (!signal || !watch) return;
+	if (!signal || signal.aborted || !watch) return;
 	const tracker = run.reloadTracker;
 	signal.addEventListener("abort", () => tracker.cancel(), { once: true });
 	const restartedFor = run.restartedAfterRebuild;
@@ -412,6 +307,7 @@ export function watchFunctions(
 			}
 			return;
 		}
+		if (signal.aborted) return;
 		const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
 		step(`functions rebuilt in ${seconds}s (${reason})`);
 
@@ -422,9 +318,8 @@ export function watchFunctions(
 			return;
 		}
 		if (!input.persists) return;
-		// A change during the build: its build restarts the suite, once,
-		// with the final bundle. Restarting now would end this watch
-		// (`signal`) and drop that change.
+		// Its build restarts the suite, with the final bundle; restarting now
+		// would end this watch (`signal`) and drop that change.
 		if (queued !== undefined) return;
 		run.restartedAfterRebuild = reason;
 		try {
@@ -457,31 +352,21 @@ export function watchFunctions(
 		}
 	};
 
-	// Loaded here: the watcher stays off the imports of every config load.
-	void import("../core/process/app-watch")
-		.then(({ watchApp }) => {
-			if (signal.aborted) return;
-			// The build's output, `.env` included, is written into the source
-			// folder: watched, every build would start the next.
-			const output = relative(plan.watchDir, plan.outputDir);
-			watchApp({
-				name: app.name,
-				dir: plan.watchDir,
-				config: {
-					paths: watch.paths,
-					ignore: [...(watch.ignore ?? []), `${output}/**`],
-					debounceMs: watch.debounceMs,
-				},
-				signal,
-				onChange: (reason) => void rebuild(reason),
-			});
-		})
-		.catch((error: unknown) => {
-			const why = toError(error).message;
-			console.warn(
-				formatWarn(
-					`Functions will not rebuild on change: the watcher did not load (${why}).`,
-				),
-			);
+	try {
+		watchApp({
+			name: app.name,
+			dir: plan.watchDir,
+			config: {
+				paths: watch.paths,
+				ignore: ignoredInputs(plan),
+				debounceMs: watch.debounceMs,
+			},
+			signal,
+			onChange: (reason) => void rebuild(reason),
 		});
+	} catch (error) {
+		// Such as the machine's inotify limit: no reason to fail a ready suite.
+		const why = `Functions will not rebuild on change: ${toError(error).message}`;
+		console.warn(formatWarn(why));
+	}
 }

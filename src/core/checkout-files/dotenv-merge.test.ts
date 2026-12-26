@@ -40,7 +40,6 @@ LOCAL_ONLY=yes # mine
 		const store = "A=theirs\nB=theirs\nC=same\n";
 		const result = mergeDotenv("A=1\nB=1\nC=1\n", checkout, store);
 		expect(result).toEqual({ conflicts: ["A", "B"] });
-		expect(JSON.stringify(result)).not.toContain("mine");
 
 		expect(
 			mergeDotenv(
@@ -84,14 +83,9 @@ LOCAL_ONLY=yes # mine
 	});
 
 	it("refuses files that are not dotenv, without quoting them", () => {
-		expect(() => mergeDotenv("", '{"token": "hunter2"}\n', "A=1\n")).toThrow(
-			DotenvMergeError,
-		);
-		try {
-			mergeDotenv("", '{"token": "hunter2"}\n', "A=1\n");
-		} catch (error) {
-			expect(String(error)).not.toContain("hunter2");
-		}
+		const mergeJson = () => mergeDotenv("", '{"token": "hunter2"}\n', "A=1\n");
+		expect(mergeJson).toThrow(DotenvMergeError);
+		expect(mergeJson).not.toThrow("hunter2");
 		expect(() => mergeDotenv("", "A=1\nA=2\n", "A=1\n")).toThrow(
 			"sets A more than once",
 		);

@@ -33,8 +33,8 @@ import {
 import { hostsMode } from "../../core/runtime-flags";
 import { plural } from "../../core/style";
 import {
-	type AnyCommand,
 	BASE_EXITS,
+	type Command,
 	defineCommand,
 	defineGroup,
 } from "../command-spec";
@@ -45,7 +45,7 @@ function hostsStep(
 	name: string,
 	summary: string,
 	run: () => Promise<void> | void,
-): AnyCommand {
+): Command {
 	return defineCommand({
 		spec: { name: `hosts ${name}`, summary, flags: {} },
 		exits: BASE_EXITS,

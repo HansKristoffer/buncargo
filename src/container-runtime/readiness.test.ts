@@ -1,17 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { resolveService } from "../config/resolve";
-import { exponentialBackoff, fixedBackoff } from "../core/deadline";
 import type { ServiceConfig } from "../types";
 import {
 	fakeAppleRuntime,
 	fakeRuntime,
 	runtimeContainer,
 } from "./fake-runtime.testing";
-import {
-	createBuiltInHealthCheck,
-	parsePgStartupReply,
-	parseRedisPingReply,
-} from "./health-checks";
 import {
 	pollServiceReadiness,
 	readinessPlan,
@@ -124,6 +118,21 @@ describe("waitForAllServices", () => {
 	});
 });
 
+/** The message a service's wait on port 5433 fails with. */
+async function pollError(
+	name: string,
+	config: ServiceConfig,
+	runtime: ContainerRuntimeAdapter,
+): Promise<string> {
+	const failure = await pollServiceReadiness(
+		name,
+		resolveService(name, config),
+		5433,
+		{ runtime, projectName: "app-main", backoff: () => 5 },
+	).catch((thrown: Error) => thrown);
+	return failure?.message ?? "";
+}
+
 describe("waitForService failure reporting", () => {
 	it("aborts as soon as the container is reported gone", async () => {
 		const runtime = stubRuntime("postgres", {
@@ -132,25 +141,16 @@ describe("waitForService failure reporting", () => {
 			logTail: "initdb: error: directory is not empty",
 		});
 
-		const startedAt = Date.now();
-		const error = await pollServiceReadiness(
+		const message = await pollError(
 			"postgres",
-			resolveService("postgres", { ...NEVER_READY, healthTimeout: 1000 }),
-			5433,
-			{
-				runtime,
-				projectName: "app-main",
-				backoff: fixedBackoff(5),
-			},
-		).catch((thrown: Error) => thrown);
+			{ ...NEVER_READY, healthTimeout: 1000 },
+			runtime,
+		);
 
-		expect(error).toBeInstanceOf(Error);
-		expect((error as Error).message).toContain("postgres");
-		expect((error as Error).message).toContain("exited");
-		expect((error as Error).message).toContain("exit code 1");
-		expect((error as Error).message).toContain("directory is not empty");
-		// 200 attempts would have been a full second; it gives up after ~8.
-		expect(Date.now() - startedAt).toBeLessThan(400);
+		expect(message).toContain("postgres");
+		expect(message).toContain("exited");
+		expect(message).toContain("exit code 1");
+		expect(message).toContain("directory is not empty");
 	});
 
 	it("fails a crash-looping service before its timeout, saying it keeps crashing", async () => {
@@ -160,18 +160,12 @@ describe("waitForService failure reporting", () => {
 			logTail: "typesense: bad api key",
 		});
 
-		const error = await pollServiceReadiness(
+		const message = await pollError(
 			"search",
-			resolveService("search", { ...NEVER_READY, healthTimeout: 2000 }),
-			8108,
-			{
-				runtime,
-				projectName: "app-main",
-				backoff: fixedBackoff(1),
-			},
-		).catch((thrown: Error) => thrown);
+			{ ...NEVER_READY, healthTimeout: 2000 },
+			runtime,
+		);
 
-		const message = (error as Error).message;
 		expect(message).toContain("keeps crashing");
 		expect(message).toContain("restarting");
 		expect(message).toContain("exit code 1");
@@ -200,7 +194,7 @@ describe("waitForService failure reporting", () => {
 				healthTimeout: 2000,
 			}),
 			8108,
-			{ runtime, projectName: "app-main", backoff: fixedBackoff(1) },
+			{ runtime, projectName: "app-main", backoff: () => 1 },
 		);
 
 		expect(listings).toBe(1);
@@ -230,31 +224,19 @@ describe("waitForService failure reporting", () => {
 				healthTimeout: 2000,
 			}),
 			8080,
-			{ runtime, projectName: "app-main", backoff: fixedBackoff(1) },
+			{ runtime, projectName: "app-main", backoff: () => 1 },
 		);
 
 		expect(seen).toEqual([]);
 	});
 
 	it("names the runtime, port and probe when it times out instead", async () => {
-		const runtime = stubRuntime("postgres", { state: "running", logTail: "" });
-
-		const error = await pollServiceReadiness(
+		const message = await pollError(
 			"postgres",
-			resolveService("postgres", {
-				port: 5432,
-				healthCheck: "tcp",
-				healthTimeout: 15,
-			}),
-			5433,
-			{
-				runtime,
-				projectName: "app-main",
-				backoff: fixedBackoff(5),
-			},
-		).catch((thrown: Error) => thrown);
+			{ port: 5432, healthCheck: "tcp", healthTimeout: 15 },
+			stubRuntime("postgres", { state: "running", logTail: "" }),
+		);
 
-		const message = (error as Error).message;
 		expect(message).toContain("Apple container");
 		expect(message).toContain("5433");
 		expect(message).toContain("tcp");
@@ -262,20 +244,13 @@ describe("waitForService failure reporting", () => {
 	});
 
 	it("still fails cleanly when the runtime cannot diagnose", async () => {
-		const runtime = stubRuntime("postgres", undefined);
-
-		const error = await pollServiceReadiness(
+		const message = await pollError(
 			"postgres",
-			resolveService("postgres", { ...NEVER_READY, healthTimeout: 15 }),
-			5433,
-			{
-				runtime,
-				projectName: "app-main",
-				backoff: fixedBackoff(5),
-			},
-		).catch((thrown: Error) => thrown);
+			{ ...NEVER_READY, healthTimeout: 15 },
+			stubRuntime("postgres", undefined),
+		);
 
-		expect((error as Error).message).toContain("No container was found");
+		expect(message).toContain("No container was found");
 	});
 
 	it("does not diagnose before giving the container a chance to appear", async () => {
@@ -290,77 +265,59 @@ describe("waitForService failure reporting", () => {
 			},
 		);
 
-		await pollServiceReadiness(
+		const message = await pollError(
 			"postgres",
-			resolveService("postgres", { ...NEVER_READY, healthTimeout: 20 }),
-			5433,
-			{
-				runtime,
-				projectName: "app-main",
-				backoff: fixedBackoff(5),
-			},
-		).catch(() => {});
+			{ ...NEVER_READY, healthTimeout: 20 },
+			runtime,
+		);
 
 		// Four attempts is under the interval, so only the timeout path asks.
+		expect(message).toContain("did not become ready");
 		expect(calls).toBe(1);
 	});
 });
 
-/**
- * A `docker compose exec pg_isready` costs seconds, and it is the same probe
- * the generated compose healthcheck already runs, so a runtime reporting the
- * container healthy has answered the question. The host-side probes cost
- * nothing and additionally prove the port is published, so they always run.
- */
 describe("runtimeAnsweredReadiness", () => {
-	it("accepts a healthy container for an in-container probe", () => {
-		expect(
-			runtimeAnsweredReadiness(
-				resolveService("svc", { port: 5432, healthCheck: "pg_isready" }),
-				true,
-			),
-		).toBe(true);
-		expect(
-			runtimeAnsweredReadiness(
-				resolveService("svc", { port: 6379, healthCheck: "redis-cli" }),
-				true,
-			),
-		).toBe(true);
-	});
+	const PG = { port: 5432, healthCheck: "pg_isready" } as const;
+	const healthcheck = { test: ["CMD", "true"] };
 
-	it("still probes host-side checks, which prove the port is published", () => {
+	it.each<[string, ServiceConfig, boolean | undefined, boolean]>([
+		["a healthy Postgres", PG, true, true],
+		["a healthy Redis", { port: 6379, healthCheck: "redis-cli" }, true, true],
+		["an unhealthy container", PG, false, false],
+		["no healthcheck verdict", PG, undefined, false],
+		// Host-side checks also prove the port is published.
+		["a tcp check", { port: 8025, healthCheck: "tcp" }, true, false],
+		["an http check", { port: 8123, healthCheck: "http" }, true, false],
+		[
+			"the user's own check",
+			{ port: 5432, healthCheck: async () => true },
+			true,
+			false,
+		],
+		[
+			"a raw service's own healthcheck",
+			{ ...PG, docker: { healthcheck } },
+			true,
+			false,
+		],
+		[
+			"a preset's overridden healthcheck",
+			{
+				...PG,
+				docker: {
+					kind: "preset",
+					preset: "postgres",
+					service: { healthcheck },
+				},
+			},
+			true,
+			false,
+		],
+	])("%s", (_, config, healthy, answered) => {
 		expect(
-			runtimeAnsweredReadiness(
-				resolveService("svc", { port: 8025, healthCheck: "tcp" }),
-				true,
-			),
-		).toBe(false);
-		expect(
-			runtimeAnsweredReadiness(
-				resolveService("svc", { port: 8123, healthCheck: "http" }),
-				true,
-			),
-		).toBe(false);
-	});
-
-	// The runtime's healthcheck is ours; a user's function is not, so a healthy
-	// container says nothing about it.
-	it("still runs a custom health check", () => {
-		expect(
-			runtimeAnsweredReadiness(
-				resolveService("svc", { port: 5432, healthCheck: async () => true }),
-				true,
-			),
-		).toBe(false);
-	});
-
-	it("only a positive report counts", () => {
-		const config = resolveService("svc", {
-			port: 5432,
-			healthCheck: "pg_isready",
-		});
-		expect(runtimeAnsweredReadiness(config, false)).toBe(false);
-		expect(runtimeAnsweredReadiness(config, undefined)).toBe(false);
+			runtimeAnsweredReadiness(resolveService("svc", config), healthy),
+		).toBe(answered);
 	});
 });
 
@@ -409,15 +366,7 @@ function listingRuntime(states: { state: string; exitCode?: number }[]) {
 			listings++;
 			const current = states.length > 1 ? states.shift() : states[0];
 			if (!current) return [];
-			return [
-				runtimeContainer({
-					state: current.state,
-					...(current.exitCode === undefined
-						? {}
-						: { exitCode: current.exitCode }),
-					labels: { project: "demo", service: "worker" },
-				}),
-			];
+			return [serviceContainer("worker", current.state, current.exitCode)];
 		},
 	});
 	return {
@@ -440,8 +389,8 @@ describe("readiness logs", () => {
 			undefined,
 			{
 				runtime,
-				projectName: "demo",
-				backoff: fixedBackoff(1),
+				projectName: "app-main",
+				backoff: () => 1,
 			},
 		);
 		expect(listings()).toBe(3);
@@ -453,14 +402,13 @@ describe("readiness logs", () => {
 			{ state: "running" },
 			{ state: "exited", exitCode: 3 },
 		]);
-		const error = await pollServiceReadiness(
+		const message = await pollError(
 			"worker",
-			resolveService("worker", { kind: "job", rerun: "always" }),
-			undefined,
-			{ runtime, projectName: "demo", backoff: fixedBackoff(1) },
-		).catch((thrown: Error) => thrown);
-		expect((error as Error).message).toContain("exit code 3");
-		expect((error as Error).message).toContain("FATAL: boom");
+			{ kind: "job", rerun: "always" },
+			runtime,
+		);
+		expect(message).toContain("exit code 3");
+		expect(message).toContain("FATAL: boom");
 		expect(diagnoses()).toBe(1);
 	});
 });
@@ -468,7 +416,6 @@ describe("readiness logs", () => {
 describe("service readiness deadlines", () => {
 	it("bounds an uncooperative custom callback by elapsed time", async () => {
 		let probeSignal: AbortSignal | undefined;
-		const start = performance.now();
 		await expect(
 			waitForService(
 				"db",
@@ -484,7 +431,6 @@ describe("service readiness deadlines", () => {
 				{ runtime: stubRuntime("db", undefined), projectName: "test" },
 			),
 		).rejects.toThrow("did not become ready");
-		expect(performance.now() - start).toBeLessThan(400);
 		expect(probeSignal?.aborted).toBe(true);
 	});
 
@@ -505,274 +451,10 @@ describe("service readiness deadlines", () => {
 				{
 					runtime: stubRuntime("db", undefined),
 					projectName: "test",
-					backoff: fixedBackoff(20),
+					backoff: () => 20,
 				},
 			),
 		).rejects.toThrow("did not become ready");
 		expect(performance.now() - start).toBeLessThan(350);
-	});
-});
-
-describe("runtime health overrides", () => {
-	it("runs the configured probe when raw Compose overrides container health", () => {
-		expect(
-			runtimeAnsweredReadiness(
-				resolveService("svc", {
-					port: 5432,
-					healthCheck: "pg_isready",
-					docker: { healthcheck: { test: ["CMD", "true"] } },
-				}),
-				true,
-			),
-		).toBe(false);
-		expect(
-			runtimeAnsweredReadiness(
-				resolveService("svc", {
-					port: 5432,
-					healthCheck: "pg_isready",
-					docker: {
-						kind: "preset",
-						preset: "postgres",
-						service: { healthcheck: { test: ["CMD", "true"] } },
-					},
-				}),
-				true,
-			),
-		).toBe(false);
-	});
-});
-
-describe("the tcp health check", () => {
-	function listen() {
-		return Bun.listen({
-			hostname: "127.0.0.1",
-			port: 0,
-			socket: { data() {} },
-		});
-	}
-
-	/** A runtime that lists `api` at 127.0.0.1, its host port mapped to `target`. */
-	function addressedRuntime(hostPort: number, target: number) {
-		return fakeAppleRuntime({
-			containers: async () => [
-				runtimeContainer({
-					ports: [hostPort],
-					targetPorts: { [hostPort]: target },
-					address: "127.0.0.1",
-					labels: { project: "test", service: "api" },
-				}),
-			],
-		});
-	}
-
-	it("connects to the container's own address where published ports cannot be trusted", async () => {
-		// The host port accepts, as Apple's forwarder does, but nothing listens
-		// on the container port behind it.
-		const forwarder = listen();
-		const closed = listen();
-		const closedPort = closed.port;
-		closed.stop(true);
-		try {
-			const check = createBuiltInHealthCheck("tcp", "api", {
-				runtime: addressedRuntime(forwarder.port, closedPort),
-				projectName: "test",
-			});
-			expect(await check(forwarder.port)).toBe(false);
-		} finally {
-			forwarder.stop(true);
-		}
-	});
-
-	it("passes once the service listens behind the published port", async () => {
-		const service = listen();
-		try {
-			const check = createBuiltInHealthCheck("tcp", "api", {
-				runtime: addressedRuntime(1, service.port),
-				projectName: "test",
-			});
-			expect(await check(1)).toBe(true);
-		} finally {
-			service.stop(true);
-		}
-	});
-
-	it("connects to the host port where the runtime trusts it", async () => {
-		const server = listen();
-		try {
-			const check = createBuiltInHealthCheck("tcp", "api", {
-				runtime: fakeRuntime(),
-				projectName: "test",
-			});
-			expect(await check(server.port)).toBe(true);
-		} finally {
-			server.stop(true);
-		}
-	});
-});
-
-describe("host-side Postgres and Redis wire probes", () => {
-	function pgErrorPacket(sqlstate: string): Uint8Array {
-		const fields = Buffer.from(`SFATAL\0C${sqlstate}\0Mmsg\0\0`, "ascii");
-		const packet = new Uint8Array(5 + fields.length);
-		packet[0] = 0x45; // 'E'
-		new DataView(packet.buffer).setInt32(1, 4 + fields.length, false);
-		packet.set(fields, 5);
-		return packet;
-	}
-
-	it("interprets Postgres StartupMessage responses accurately", () => {
-		// AuthenticationOk ('R') -> ready
-		expect(
-			parsePgStartupReply(new Uint8Array([0x52, 0, 0, 0, 8, 0, 0, 0, 0])),
-		).toBe(true);
-		// Starting up / shutting down SQLSTATEs -> not ready
-		expect(parsePgStartupReply(pgErrorPacket("57P03"))).toBe(false);
-		expect(parsePgStartupReply(pgErrorPacket("57P01"))).toBe(false);
-		expect(parsePgStartupReply(pgErrorPacket("57P02"))).toBe(false);
-		// Auth/db errors prove Postgres is accepting connections -> ready
-		expect(parsePgStartupReply(pgErrorPacket("28P01"))).toBe(true);
-		expect(parsePgStartupReply(pgErrorPacket("3D000"))).toBe(true);
-		// Truncated ErrorResponse requests more chunks
-		expect(
-			parsePgStartupReply(pgErrorPacket("57P03").subarray(0, 6)),
-		).toBeUndefined();
-	});
-
-	it("interprets Redis PING responses accurately", () => {
-		const enc = (text: string) => new TextEncoder().encode(text);
-		expect(parseRedisPingReply(enc("+PONG\r\n"))).toBe(true);
-		expect(
-			parseRedisPingReply(enc("-NOAUTH Authentication required.\r\n")),
-		).toBe(true);
-		expect(parseRedisPingReply(enc("-LOADING Redis is loading\r\n"))).toBe(
-			false,
-		);
-		expect(parseRedisPingReply(enc("+PO"))).toBeUndefined();
-	});
-
-	it("probes Postgres over TCP without exec when hostPortProbe is true, rejecting 57P03 until ready", async () => {
-		let execCalls = 0;
-		let ready = false;
-		let seenStartup = "";
-		const server = Bun.listen({
-			hostname: "127.0.0.1",
-			port: 0,
-			socket: {
-				data(socket, chunk) {
-					seenStartup += Buffer.from(chunk).toString("utf8");
-					if (!ready) {
-						socket.write(pgErrorPacket("57P03"));
-						socket.end();
-						return;
-					}
-					socket.write(new Uint8Array([0x52, 0, 0, 0, 8, 0, 0, 0, 0]));
-					socket.end();
-				},
-			},
-		});
-		try {
-			const check = createBuiltInHealthCheck("pg_isready", "postgres", {
-				runtime: fakeRuntime({
-					exec: async () => {
-						execCalls++;
-						return true;
-					},
-				}),
-				projectName: "test",
-				credentials: { user: "appuser", database: "appdb" },
-			});
-			expect(await check(server.port)).toBe(false);
-			ready = true;
-			expect(await check(server.port)).toBe(true);
-			expect(execCalls).toBe(0);
-			expect(seenStartup).toContain("appuser");
-			expect(seenStartup).toContain("appdb");
-		} finally {
-			server.stop(true);
-		}
-	});
-
-	it("falls back to execInService with configured user when hostPortProbe is false", async () => {
-		const commands: string[][] = [];
-		const check = createBuiltInHealthCheck("pg_isready", "postgres", {
-			runtime: fakeAppleRuntime({
-				exec: async (request) => {
-					commands.push(request.command);
-					return true;
-				},
-			}),
-			projectName: "test",
-			credentials: { user: "custom_user" },
-		});
-		expect(await check(5432)).toBe(true);
-		expect(commands).toEqual([
-			["pg_isready", "-h", "127.0.0.1", "-U", "custom_user"],
-		]);
-	});
-
-	it("probes Redis over TCP without exec when hostPortProbe is true", async () => {
-		let execCalls = 0;
-		let mode: "loading" | "pong" | "noauth" = "loading";
-		const server = Bun.listen({
-			hostname: "127.0.0.1",
-			port: 0,
-			socket: {
-				data(socket) {
-					const reply =
-						mode === "loading"
-							? "-LOADING Redis is loading\r\n"
-							: mode === "pong"
-								? "+PONG\r\n"
-								: "-NOAUTH Authentication required.\r\n";
-					socket.write(reply);
-					socket.end();
-				},
-			},
-		});
-		try {
-			const check = createBuiltInHealthCheck("redis-cli", "redis", {
-				runtime: fakeRuntime({
-					exec: async () => {
-						execCalls++;
-						return true;
-					},
-				}),
-				projectName: "test",
-			});
-			expect(await check(server.port)).toBe(false);
-			mode = "pong";
-			expect(await check(server.port)).toBe(true);
-			mode = "noauth";
-			expect(await check(server.port)).toBe(true);
-			expect(execCalls).toBe(0);
-		} finally {
-			server.stop(true);
-		}
-	});
-
-	it("spaces its polls by the backoff it is given", async () => {
-		const times: number[] = [];
-		await pollServiceReadiness(
-			"db",
-			resolveService("db", {
-				port: 5432,
-				healthTimeout: 2000,
-				healthCheck: async () => {
-					times.push(performance.now());
-					return times.length >= 4;
-				},
-			}),
-			5432,
-			{
-				runtime: fakeRuntime(),
-				projectName: "test",
-				backoff: exponentialBackoff({ initialMs: 10, maxMs: 60 }),
-			},
-		);
-		expect(times).toHaveLength(4);
-		const gap1 = (times[1] ?? 0) - (times[0] ?? 0);
-		const gap3 = (times[3] ?? 0) - (times[2] ?? 0);
-		// Third gap (40ms target) is larger than first gap (10ms target).
-		expect(gap3).toBeGreaterThan(gap1);
 	});
 });

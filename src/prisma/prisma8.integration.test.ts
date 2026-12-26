@@ -165,7 +165,6 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_PRISMA"))("Prisma 8", () => {
 				prisma8Advice({
 					status: (await shell(PRISMA8_STATUS)).stdout,
 					madeByPrisma7,
-					cli: "bunx buncargo",
 				}),
 			ref: () => Bun.file(join(root, "migrations/app/refs/db.json")).exists(),
 		};
@@ -309,7 +308,6 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_PRISMA"))("Prisma 8", () => {
 				prisma8Advice({
 					status: swapped.stdout,
 					madeByPrisma7: false,
-					cli: "bunx buncargo",
 				}),
 			).toContain("prisma db update");
 		},

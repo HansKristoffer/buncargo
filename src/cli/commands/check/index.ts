@@ -119,8 +119,7 @@ function checkAllDocs(root: string, config: CheckConfig): number {
 const CHECK_SPEC = {
 	name: "check",
 	usage: "check [docs] [options]",
-	summary:
-		"Biome, typecheck, gates and nearby tests for the change in front of you",
+	summary: "Run the steps the change in front of you needs",
 	flags: {
 		staged: {
 			kind: "boolean",
@@ -275,7 +274,7 @@ async function check({
 	const filter = { only, skip };
 	const tests =
 		mode === "changed" && includesStep(filter, "tests")
-			? await testsFor(root, changed, {
+			? testsFor(root, changed, {
 					exclude: config.testExclude,
 					also: config.testAlso,
 				})
@@ -290,7 +289,7 @@ async function check({
 			{
 				biome: BIOME_CONFIGS.some((file) => existsSync(join(root, file))),
 				pinnedBun: pinnedBunVersion(root),
-				buncargo: [cli.program, ...(cli.script ? [cli.script] : [])],
+				buncargo: [cli.program, cli.script],
 				base,
 			},
 			run,
@@ -389,7 +388,8 @@ export const checkCommand = defineGroup({
 	spec: {
 		name: "check",
 		usage: CHECK_SPEC.usage,
-		summary: CHECK_SPEC.summary,
+		summary:
+			"Biome, typecheck, gates and nearby tests for the change in front of you",
 	},
 	subcommands: {
 		docs: defineCommand({

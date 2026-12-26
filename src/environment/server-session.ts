@@ -8,9 +8,8 @@ import {
 } from "../core/process/dev-servers";
 import type { CapturedValue } from "../core/process/output-capture";
 import { createReactiveTasks } from "../core/process/reactive-tasks";
-import { printStream, RunOutput } from "../core/process/run-output";
+import type { RunOutput } from "../core/process/run-output";
 import { withScope } from "../core/scope";
-import { prefixWidth } from "../core/style";
 import { startableApps } from "../planning";
 import type {
 	AppReadyTools,
@@ -83,8 +82,11 @@ export type ServerSessionOptions = Omit<
 	};
 	/** Containers and migrations overlapping service-free apps. */
 	servicesReady?: BackgroundServices;
-	/** Keep an empty session alive for tunnels or remote sharing. */
-	stayOpen?: (signal: AbortSignal) => Promise<void>;
+	/** Keep an empty session alive for tunnels or remote sharing; its reactive tasks print to `output`. */
+	stayOpen?: {
+		readonly output: RunOutput;
+		until(signal: AbortSignal): Promise<void>;
+	};
 };
 
 export async function startServerSession(
@@ -136,38 +138,17 @@ export async function startServerSession(
 				if (!afterAppsSeed.beforeOtherApps) source.onSeedReady?.();
 			}
 			return withScope(async (holdScope) => {
-				const taskNames = options.reactiveTasks
-					? Object.keys(options.reactiveTasks.tasks)
-					: [];
-				const ownOutput =
-					taskNames.length > 0 && !options.output
-						? new RunOutput({ terminals: "pipe" })
-						: undefined;
-				if (ownOutput) {
-					// Registered before `ownOutput` so final flushed lines print before unsubscribing.
-					holdScope.use(
-						printStream(ownOutput, { width: prefixWidth(taskNames) }),
-						(stopPrint) => stopPrint(),
-					);
-					holdScope.use(ownOutput, async (owned) => {
-						await owned.close();
-						owned.dispose();
-					});
-				}
 				const holdController = new AbortController();
-				const taskOutput = options.output ?? ownOutput;
-				const reactive =
-					taskOutput &&
-					createReactiveTasks(options.reactiveTasks, {
-						root: source.root,
-						output: taskOutput,
-						signal: anySignal(signal, holdController.signal),
-						watch: options.watch,
-						unsetEnv: options.unsetEnv,
-					});
+				const reactive = createReactiveTasks(options.reactiveTasks, {
+					root: source.root,
+					output: stayOpen.output,
+					signal: anySignal(signal, holdController.signal),
+					watch: options.watch,
+					unsetEnv: options.unsetEnv,
+				});
 				if (reactive) {
 					holdScope.use(reactive, (runner) => runner.stop());
-					taskOutput.controls = {
+					stayOpen.output.controls = {
 						restart: (name) =>
 							Promise.resolve(reactive.trigger(name, "requested")),
 						stop: (name) => reactive.cancel(name),
@@ -178,7 +159,7 @@ export async function startServerSession(
 				holdScope.defer(() => holdController.abort());
 
 				await options.onReady?.(signal);
-				await stayOpen(signal);
+				await stayOpen.until(signal);
 				return {};
 			});
 		}
@@ -199,7 +180,6 @@ export async function startServerSession(
 				: undefined;
 		const afterAppsTask: AfterAppsTask | undefined = afterAppsSeed
 			? {
-					label: "seed",
 					apps: afterAppsSeed.apps,
 					beforeOtherApps: afterAppsSeed.beforeOtherApps,
 					run: async (taskSignal) => {

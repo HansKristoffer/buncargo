@@ -1,3 +1,4 @@
+import { readProcessIdentity } from "./process-identity";
 import {
 	CHECKOUT_HOLD,
 	LIVE,
@@ -34,6 +35,15 @@ export function runEntry(extra: Partial<RunEntry> = {}): RunEntry {
 		services: [],
 		...extra,
 	};
+}
+
+/** A live run owned, identity and all, by the test's own process. */
+export function ownRunEntry(extra: Partial<RunEntry>): RunEntry {
+	return runEntry({
+		pid: process.pid,
+		processIdentity: readProcessIdentity(process.pid),
+		...extra,
+	});
 }
 
 /** A ready app on `http://localhost:<port>`, as a run lists it. */

@@ -141,7 +141,7 @@ export function assignedPortTargets(
 }
 
 /** A short-syntax source that names a host path rather than a volume. */
-function isBindSource(source: string): boolean {
+export function isBindSource(source: string): boolean {
 	return /^[./~$]/.test(source);
 }
 

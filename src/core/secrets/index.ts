@@ -1,14 +1,11 @@
 export {
+	assertRequiredSecrets,
 	fetchEachScope,
 	loadAppSecrets,
-	loadScopeSecrets,
+	withoutExported,
 } from "./app-secrets";
 export { ensureSecretsSession, stopsTheRun } from "./auth";
-export {
-	describeSecretsError,
-	fetchScopeSecrets,
-	warnSecretsOnce,
-} from "./fetch";
+export { describeSecretsError, fetchScopeSecrets } from "./fetch";
 export {
 	applyInfisicalProjectConfig,
 	readInfisicalProjectId,
@@ -16,12 +13,11 @@ export {
 export {
 	type CollectedScope,
 	collectScopes,
+	commandSecretScopes,
 	describeScope,
-	formatMissingRequiredSecrets,
 	type InfisicalScope,
-	isScopeList,
+	integrationSecretScopes,
 	missingKeys,
-	missingRequiredSecrets,
 	requiredSecretKeys,
 	resolveScopes,
 	scopeKey,

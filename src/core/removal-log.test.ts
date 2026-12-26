@@ -5,7 +5,6 @@ import {
 	EVENT_LOG_LIMIT,
 	explainContainerLoss,
 	explainServiceStop,
-	findRemoval,
 	invocationCommand,
 	type RemovalRecord,
 	type RunStopRecord,
@@ -124,24 +123,6 @@ describe("recordEvents", () => {
 	});
 });
 
-describe("findRemoval", () => {
-	it("finds the newest removal of this checkout's project since the claim", () => {
-		const records = [
-			record({ at: "2026-10-17T09:00:00.000Z", reason: "before the claim" }),
-			record({ root: "/work/other", reason: "another checkout" }),
-			record({ projectName: "shop", reason: "the dev stack" }),
-			record({ reason: "this one" }),
-		];
-		expect(
-			findRemoval(records, {
-				projectName: "shop-ci",
-				root: "/work/shop",
-				since: Date.parse("2026-10-17T09:30:00.000Z"),
-			})?.reason,
-		).toBe("this one");
-	});
-});
-
 describe("explainContainerLoss", () => {
 	const target = {
 		projectName: "shop-ci",
@@ -151,8 +132,9 @@ describe("explainContainerLoss", () => {
 		now: Date.parse("2026-10-17T10:05:00.000Z"),
 	};
 
-	it("says who removed them, from the record", () => {
-		expect(explainContainerLoss({ ...target, records: [record()] })).toBe(
+	it("says who removed them, from the newest record", () => {
+		const records = [record({ reason: "an earlier one" }), record()];
+		expect(explainContainerLoss({ ...target, records })).toBe(
 			"buncargo's watchdog (pid 4242, user ci, buncargo 12.4.0) removed shop-ci's containers at 2026-10-17T10:00:00.000Z: owner gone for 16s",
 		);
 		expect(
@@ -170,7 +152,12 @@ describe("explainContainerLoss", () => {
 	});
 
 	it("names the window and where to look when nothing here recorded it", () => {
-		expect(explainContainerLoss({ ...target, records: [] })).toBe(
+		const records = [
+			record({ at: "2026-10-17T09:00:00.000Z", reason: "before the claim" }),
+			record({ root: "/work/other", reason: "another checkout" }),
+			record({ projectName: "shop", reason: "the dev stack" }),
+		];
+		expect(explainContainerLoss({ ...target, records })).toBe(
 			"shop-ci's containers were removed outside this run between 2026-10-17T09:30:00.000Z and 2026-10-17T10:05:00.000Z, and this user's buncargo recorded no removal. Check other users' ~/.buncargo/watchdog.log and `docker events --since 2026-10-17T09:30:00.000Z --until 2026-10-17T10:05:00.000Z --filter label=com.docker.compose.project=shop-ci`.",
 		);
 	});

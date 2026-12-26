@@ -1,8 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
-	type CheckSlotClock,
 	type CheckSlotHolder,
 	type CheckSlotOptions,
 	type CheckSlotWait,
@@ -10,6 +15,7 @@ import {
 	processCheckSlot,
 	withCheckSlot,
 } from "./check-slots";
+import type { Clock } from "./clock";
 import { CHECK_SLOT_ENV } from "./runtime-flags";
 import { useTempDirs } from "./test-env.testing";
 
@@ -21,14 +27,23 @@ function slotHome(): { home: string; dir: string } {
 	return { home, dir: join(home, ".buncargo", "check-slots") };
 }
 
+/** Released: no waiter is left, and each slot's kept file is empty. */
+function expectReleased(dir: string, files = ["0.lock"]): void {
+	expect(readdirSync(dir).sort()).toEqual(files);
+	for (const file of files) {
+		expect(readFileSync(join(dir, file), "utf8")).toBe("");
+	}
+}
+
 /** Time that passes as fast as a waiting check sleeps on it. */
-function fastClock(): CheckSlotClock {
+function fastClock(): Clock {
 	let now = 0;
 	return {
 		now: () => now,
-		sleep: async (ms) => {
+		setTimer(fire, ms) {
 			now += ms;
-			await new Promise((resolve) => setImmediate(resolve));
+			const immediate = setImmediate(fire);
+			return () => clearImmediate(immediate);
 		},
 	};
 }
@@ -47,20 +62,12 @@ function check(
 	};
 }
 
-function deferred() {
-	let resolve = () => {};
-	const promise = new Promise<void>((done) => {
-		resolve = done;
-	});
-	return { promise, resolve };
-}
-
 describe("withCheckSlot", () => {
 	it("makes the check past the cap wait until a slot frees", async () => {
 		const { home, dir } = slotHome();
-		const first = deferred();
-		const second = deferred();
-		const waiting = deferred();
+		const first = Promise.withResolvers<void>();
+		const second = Promise.withResolvers<void>();
+		const waiting = Promise.withResolvers<void>();
 		const order: string[] = [];
 
 		const holders = [
@@ -95,7 +102,7 @@ describe("withCheckSlot", () => {
 
 		second.resolve();
 		await Promise.all(holders);
-		expect(readdirSync(dir)).toEqual([]);
+		expectReleased(dir, ["0.lock", "1.lock"]);
 	});
 
 	it("frees the slot of a holder that was killed", async () => {
@@ -170,7 +177,7 @@ describe("withCheckSlot", () => {
 
 	it("runs the check without a slot once its wait passes the deadline", async () => {
 		const { home } = slotHome();
-		const held = deferred();
+		const held = Promise.withResolvers<void>();
 		const holding = withCheckSlot("long", () => held.promise, check(home, 1));
 		const options = check(home, 1);
 
@@ -220,7 +227,7 @@ describe("withCheckSlot", () => {
 		);
 
 		expect(options.env[CHECK_SLOT_ENV]).toBeUndefined();
-		expect(existsSync(join(dir, "0.lock"))).toBe(false);
+		expectReleased(dir);
 	});
 
 	it("takes no slot in CI or when the cap is 0", async () => {
@@ -244,19 +251,19 @@ describe("withCheckSlot", () => {
 		);
 
 		await expect(failing).rejects.toThrow("boom");
-		expect(readdirSync(dir)).toEqual([]);
+		expectReleased(dir);
 	});
 
 	it("tells each waiting check its place in line, and repeats it while it waits", async () => {
 		const { home, dir } = slotHome();
-		const held = deferred();
+		const held = Promise.withResolvers<void>();
 		const holding = withCheckSlot("long", () => held.promise, check(home, 1));
 
 		const firstWaits: CheckSlotWait[] = [];
 		const secondWaits: CheckSlotWait[] = [];
-		const firstWaiting = deferred();
-		const secondRepeated = deferred();
-		// On the wall clock: it must still be waiting when the second one repeats.
+		const firstWaiting = Promise.withResolvers<void>();
+		const secondRepeated = Promise.withResolvers<void>();
+		// On the real clock: it must still be waiting when the second one repeats.
 		const first = withCheckSlot("first", async () => {}, {
 			...check(home, 1),
 			clock: processCheckSlot.clock,
@@ -294,14 +301,14 @@ describe("withCheckSlot", () => {
 
 		held.resolve();
 		await Promise.all([holding, first, second]);
-		expect(readdirSync(dir)).toEqual([]);
+		expectReleased(dir);
 	});
 
 	it("aborts while waiting for a slot without running the callback or leaving a waiter file", async () => {
 		const { home, dir } = slotHome();
-		const held = deferred();
+		const held = Promise.withResolvers<void>();
 		const holding = withCheckSlot("long", () => held.promise, check(home, 1));
-		const waiting = deferred();
+		const waiting = Promise.withResolvers<void>();
 		const controller = new AbortController();
 		let ran = false;
 
@@ -327,7 +334,7 @@ describe("withCheckSlot", () => {
 
 		held.resolve();
 		await holding;
-		expect(readdirSync(dir)).toEqual([]);
+		expectReleased(dir);
 	});
 });
 
@@ -339,8 +346,8 @@ describe("checkSlotStatus", () => {
 			join(dir, "1.lock"),
 			JSON.stringify({ pid: 1, cwd: "/gone", label: "killed", startedAt: 0 }),
 		);
-		const held = deferred();
-		const running = deferred();
+		const held = Promise.withResolvers<void>();
+		const running = Promise.withResolvers<void>();
 		const holding = withCheckSlot(
 			"typecheck",
 			async () => {
@@ -364,8 +371,8 @@ describe("checkSlotStatus", () => {
 
 	it("isolates the warm-slots pool from check-slots so warm-ups never block tsc/tests", async () => {
 		const { home } = slotHome();
-		const heldCheck = deferred();
-		const checkRunning = deferred();
+		const heldCheck = Promise.withResolvers<void>();
+		const checkRunning = Promise.withResolvers<void>();
 		const env = {
 			...check(home, 1).env,
 			BUNCARGO_WARM_SLOTS: "1",
@@ -398,7 +405,7 @@ describe("checkSlotStatus", () => {
 			},
 		);
 		expect(warmRan).toBe(true);
-		expect(readdirSync(join(home, ".buncargo", "warm-slots"))).toEqual([]);
+		expectReleased(join(home, ".buncargo", "warm-slots"));
 
 		heldCheck.resolve();
 		await checkWork;

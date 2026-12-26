@@ -17,10 +17,8 @@ import {
 import type { ContainerRuntimeAdapter } from "./types";
 
 /**
- * Whether each claim's checkout is running, holds containers, or is idle:
- * the registry with one liveness read, and one listing of every runtime that
- * is up. Paid only when a range is full and by `ports`/`ports release
- * --idle`, never on a run's way up.
+ * Whether each claim's checkout is running, holds containers, or is idle.
+ * Paid only when a range is full and by `ports`, never on a run's way up.
  *
  * Throws when the registry cannot be read or a runtime that is not down
  * fails to list, rather than reading its containers as none: then no claim
@@ -52,8 +50,8 @@ export async function readClaimStates(
 /**
  * Drop claims in `offsets.json` whose checkout directory is confirmed deleted
  * and that have no remaining run, container, or volume on any reachable
- * runtime. Leaves claims intact when no container runtime answered or any
- * runtime failed to list, so volumes of deleted checkouts stay attributable
+ * runtime. Leaves claims intact when no container runtime is up, and throws
+ * when one fails to list, so volumes of deleted checkouts stay attributable
  * to their checkout until pruned.
  */
 export async function gcDeletedOffsetClaims(options?: {
@@ -68,21 +66,25 @@ export async function gcDeletedOffsetClaims(options?: {
 	const runtimes = options?.runtimes ?? availableContainerRuntimes();
 	if (runtimes.length === 0) return [];
 
-	const [{ live, held }, reading] = await Promise.all([
+	const [{ runs, live, held }, reading] = await Promise.all([
 		readRunsWithLiveness(),
 		readRuntimes(runtimes, { volumes: true }),
 	]);
-	if (reading.failed.length > 0 || reading.answered.length === 0) return [];
+	const [failure] = reading.failed;
+	if (failure) throw failure.error;
 
 	const stale = staleDeletedClaims({
 		claims: allClaims,
 		checkoutPresence,
-		remainingRuns: [...live, ...held],
+		// A stack still to be stopped (Supabase's) holds ports no listing shows.
+		remainingRuns: [
+			...live,
+			...held,
+			...runs.filter((run) => run.stacks?.length),
+		],
 		remainingContainers: reading.containers,
 		remainingVolumes: reading.volumes,
 	});
-	if (stale.length === 0) return [];
-
 	const keys = stale.map((item) => item.key);
 	await dropDeletedOffsetClaims(keys);
 	return keys;

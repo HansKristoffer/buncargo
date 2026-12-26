@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { trimTrailingSlash } from "hanzio";
 import { git } from "../git";
-import { findGitDir } from "../git-branch";
+import { findGitDirs } from "../git-branch";
 import { sha256Hex } from "../sha256";
 
 /**
@@ -50,19 +50,6 @@ function readText(path: string): string | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-/**
- * The repository's git directory and common directory: a worktree's own git
- * directory names the main one in `commondir`.
- */
-function findGitDirs(
-	root: string,
-): { gitDir: string; commonDir: string } | undefined {
-	const gitDir = findGitDir(root);
-	if (gitDir === undefined) return undefined;
-	const common = readText(join(gitDir, "commondir"))?.trim();
-	return { gitDir, commonDir: common ? resolve(gitDir, common) : gitDir };
 }
 
 /**

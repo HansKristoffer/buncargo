@@ -1,12 +1,9 @@
 /**
  * The sweep: remove every container stack nobody owns any more.
  *
- * Containers carry their project and checkout as labels, and every run that
- * owns containers has an entry in `~/.buncargo/runs.json`. Comparing the two
- * answers "is anyone using this?" for the whole machine from one listing and
- * one file, which is what lets the watchdog be a single process rather than
- * one per project, and what lets `ls` and `doctor` clean up after a watchdog
- * that was killed.
+ * Compares the containers' project and checkout labels with `runs.json`, for
+ * the whole machine at once. Policy and invariants:
+ * `docs/internals/run-registry-and-sweep.md`.
  */
 
 import { existsSync } from "node:fs";
@@ -61,11 +58,11 @@ import {
 	runLivenessAsync,
 } from "../core/run-registry";
 import { pruneDeletedCheckoutVolumes } from "../core/runtime-flags";
+import { formatDuration } from "../core/style";
 import { lookupOnPath } from "../core/tool-binary";
 import {
 	DELETED_CHECKOUT_SETTLE_MS,
 	DETACHED_IDLE_LIMIT_MS,
-	WATCHDOG_OWNER_DEAD_GRACE_MS,
 } from "../core/watchdog-constants";
 import type {
 	BuncargoContainer,
@@ -96,7 +93,7 @@ import {
 	getContainerRuntimeAdapter,
 } from "./resolve";
 import type { ContainerRuntimeAdapter } from "./types";
-import { decideVolume, wholeSeconds } from "./volume-decision";
+import { decideVolume } from "./volume-decision";
 
 export interface SweepInput {
 	/** This user's state names the stack ({@link isKnownStack}); nothing else is ours to remove. */
@@ -135,10 +132,7 @@ export type SweepVerdict =
  */
 export function decideSweep(
 	input: SweepInput,
-	limits: { ownerDeadGraceMs: number; unownedIdleLimitMs: number } = {
-		ownerDeadGraceMs: WATCHDOG_OWNER_DEAD_GRACE_MS,
-		unownedIdleLimitMs: DETACHED_IDLE_LIMIT_MS,
-	},
+	unownedIdleLimitMs = DETACHED_IDLE_LIMIT_MS,
 ): SweepVerdict {
 	const { known, checkout, anyRunning, run, ownerAlive, now } = input;
 	if (!known) return { kind: "foreign", reason: foreignReason(input) };
@@ -154,16 +148,14 @@ export function decideSweep(
 	// unreadable (`unknown`) checkout is never touched.
 	if (!run) {
 		const { lastActivityAt } = input;
-		const hasActivity =
-			lastActivityAt !== undefined && !Number.isNaN(lastActivityAt);
 		if (
 			checkout === "present" &&
-			hasActivity &&
-			now - lastActivityAt >= limits.unownedIdleLimitMs
+			lastActivityAt !== undefined &&
+			now - lastActivityAt >= unownedIdleLimitMs
 		) {
 			return {
 				kind: "down",
-				reason: `no run in runs.json and idle for ${wholeSeconds(now - lastActivityAt)}`,
+				reason: `no run in runs.json and idle for ${formatDuration(now - lastActivityAt)}`,
 			};
 		}
 		return { kind: "keep" };
@@ -173,11 +165,14 @@ export function decideSweep(
 	// `--keep-containers`, a one-shot mode, or a script that brought a stack
 	// up and exited, which to the sweep looks exactly like a crash. An owner
 	// gone but not yet stamped lost was only just noticed.
-	const expiry = holdExpiry(run, limits.ownerDeadGraceMs);
+	const expiry = holdExpiry(run);
 	if (!expiry) return { kind: "keep" };
 	const endedFor = now - expiry.endedAt;
 	if (endedFor < expiry.holdMs) return { kind: "keep" };
-	return { kind: "down", reason: expiryReason(expiry, wholeSeconds(endedFor)) };
+	return {
+		kind: "down",
+		reason: expiryReason(expiry, formatDuration(endedFor)),
+	};
 }
 
 function expiryReason(expiry: HoldExpiry, endedFor: string): string {
@@ -211,13 +206,9 @@ function claimsOf(
 }
 
 /**
- * Whether this user's own state names a stack: a run in `runs.json` (any
- * session, live or not) or a port claim in `offsets.json` with its project
- * and checkout.
- *
- * Only such a stack may be removed. Several users can share one container
- * daemon, and a stack another user's buncargo started is listed here with
- * none of its runs: to this user it looks unowned, and its checkout,
+ * Whether this user's own state names a stack: a run in `runs.json`, live or
+ * not, or a port claim. Only such a stack may be removed: on a daemon several
+ * users share, another user's live stack looks unowned here, and its checkout,
  * under a home this user cannot read, looks deleted.
  */
 export function isKnownStack(
@@ -241,7 +232,7 @@ export interface ForeignStack extends StackId {
 
 export interface SweptStack extends StackId {
 	/** The container runtime, or the integration stack's name (`supabase`). */
-	runtime: ContainerRuntimeName | string;
+	runtime: string;
 	reason: string;
 	/** The run the removal was decided against, when one is on record. */
 	owner?: RemovalOwner;
@@ -358,10 +349,7 @@ export function stackVerdict(
 			lastActivityAt: owner === null ? read.lastActivityAt() : undefined,
 			now: read.now,
 		},
-		{
-			ownerDeadGraceMs: WATCHDOG_OWNER_DEAD_GRACE_MS,
-			unownedIdleLimitMs: read.unownedIdleLimitMs,
-		},
+		read.unownedIdleLimitMs,
 	);
 }
 
@@ -430,14 +418,10 @@ interface SweepPass {
 /**
  * Tear down every unowned stack, then retire the entries left with nothing.
  *
- * Throws when the registry cannot be read. Nothing has been touched by then,
- * and guessing would be worse than stopping: with no registry every stack on
- * the machine looks unowned. The caller decides what a failed pass means; the
- * watchdog retries on its next tick.
- *
- * Each group is decided under its own project lock, so a run that is starting
- * holds the sweep off, and a lock that is busy simply means "someone is
- * working here": skip it this pass.
+ * Throws before touching anything when the registry cannot be read: without
+ * it every stack on the machine looks unowned. Each stack is decided under its
+ * project lock; a busy lock means a run is starting or stopping there, so it
+ * is skipped this pass.
  */
 export async function sweepOrphanedContainers(
 	options: SweepOptions = {},
@@ -518,7 +502,7 @@ export async function sweepOrphanedContainers(
 		actor: pass.actor,
 	}).catch(unlessBusy);
 
-	const finished = finishedRuns(runs, groups, answered, alive);
+	const finished = finishedRuns(runs, result.remaining, answered, alive);
 	await settleThrowawayClaims({
 		runtimes: reading.answered,
 		runs,
@@ -579,20 +563,16 @@ async function settleThrowawayClaims(input: {
  * The throwaway claims (a CI dev run's, a suffixed environment's) of existing
  * checkouts with no container left standing, by what is due:
  *
- * - `abandoned` still hold a block their run left behind: every run of the
- *   environment on record is retired by this pass. A run killed before its
- *   teardown gave up the block would otherwise keep it until the range
- *   filled: a CI runner's directory never goes, and an app-only run has no
- *   stack whose removal releases it.
- * - `spent` gave up their block and have no run on record. Until their project
- *   has no volume either, the claim is the record that those volumes are this
- *   checkout's, which the sweep needs once the checkout is deleted
+ * - `abandoned` still hold the block of a run killed before its teardown gave
+ *   it up: every run of the environment on record is retired by this pass.
+ * - `spent` gave up their block and have no run on record. While their project
+ *   has a volume the claim stays: it is the only record of whose volume it is
  *   ({@link settleDeletedCheckouts}).
  *
  * A claim used after its run started is a new job's, which allocates before it
- * publishes its run. With no run on record nothing dates the claim, so one
- * used within {@link RECLAIM_MIN_IDLE_MS} is taken for such a job's, and stays,
- * as does every one while no runtime answers to say no container is left.
+ * publishes its run. With no run on record, one used within
+ * {@link RECLAIM_MIN_IDLE_MS} is taken for such a job's and stays, as does
+ * every one while no runtime answers to say no container is left.
  */
 function throwawayClaimsDue(input: {
 	claims: Record<string, OffsetClaim>;
@@ -642,7 +622,7 @@ function throwawayClaimsDue(input: {
  */
 export async function runStackDowns(
 	run: Pick<RunEntry, "root" | "stacks">,
-	onDown: (stack: RunStackEntry) => void | Promise<void> = () => {},
+	onDown: (stack: RunStackEntry) => void | Promise<void>,
 	runtimes: readonly ContainerRuntimeAdapter[] = [],
 ): Promise<void> {
 	const cwd = existsSync(run.root) ? run.root : homedir();
@@ -742,11 +722,8 @@ async function noteSwept(
  * Run `remove` under the stack's lifecycle lock, with the runs read afresh.
  * True when it removed the stack.
  *
- * A stack condemned from the pass's snapshot is decided again there, before
- * anything is removed. The snapshot predates the lock, and a new run publishes
- * its claim before it takes the lock to reuse these containers, so without the
- * recheck a pass busy with other stacks could tear down containers a run had
- * claimed in the meantime.
+ * The recheck matters: the pass's snapshot predates the lock, and a new run
+ * publishes its claim before it takes the lock to reuse these containers.
  */
 async function removeUnderLock(
 	{ result }: SweepPass,
@@ -820,6 +797,7 @@ async function sweepGroup(
 			root,
 			projectName,
 			verbose: false,
+			runtimeRequired: true,
 		});
 		await noteSwept(pass, {
 			projectName,
@@ -840,26 +818,18 @@ async function sweepGroup(
  * (`BUNCARGO_PRUNE_DELETED_CHECKOUTS=1`) remove the volumes {@link decideVolume}
  * proposes first.
  *
- * Works from the claims rather than from container stacks, because by the
- * time a worktree is deleted its containers are usually long gone. A
- * checkout's suffixed environments (E2E, `buncargo ci`) have claims of their
- * own, each naming its own project, and keep them after their run gave up its
- * block, so their volumes settle the same way.
+ * Works from the claims, because a deleted worktree's containers are usually
+ * long gone. A claim stays:
  *
- * Without the opt-in a claim whose project still has volumes stays: it is the
- * only record that they were a deleted checkout's, and what lets `prune`
- * propose them.
+ * - while its project has volumes and the opt-in is off: it is the only record
+ *   that they were a deleted checkout's, and what lets `prune` propose them;
+ * - while `stacks` (what is still listed) holds its stack: the claim is what
+ *   makes that stack this user's to remove ({@link isKnownStack}).
  *
- * A claim is also what makes its checkout's stack this user's to remove
- * ({@link isKnownStack}), so it stays while `stacks` (what is still listed)
- * holds one of its project and checkout: a stack whose removal failed, or
- * whose lock was busy, would otherwise be left to nobody.
- *
- * Volumes the sweep removes need more proof than containers: the checkout
- * confirmed missing (not merely unreadable) on two passes at least
- * {@link DELETED_CHECKOUT_SETTLE_MS} apart, the first stamped on the claim. A
- * path that is briefly missing, an unmounted disk or a worktree being
- * recreated, must not cost a database.
+ * Volumes need more proof than containers: the checkout confirmed missing, not
+ * merely unreadable, on two passes at least {@link DELETED_CHECKOUT_SETTLE_MS}
+ * apart, the first stamped on the claim. An unmounted disk or a worktree being
+ * recreated must not cost a database.
  */
 export async function settleDeletedCheckouts(input: {
 	runtimes: ContainerRuntimeAdapter[];
@@ -974,11 +944,9 @@ export async function settleDeletedCheckouts(input: {
  * Stop the integration stacks (the Supabase CLI's containers) a run recorded,
  * when the same policy would take its containers down.
  *
- * Those containers carry none of our labels, so no listing finds them: the
- * recorded `down` command is the only handle, and it is safe to run on a stack
- * that is already gone. So the stack counts as running, and only the hold, the
- * crash grace and a deleted checkout decide. Any live session in the checkout
- * shares the stack (it runs under the project's name) and keeps it.
+ * They carry none of our labels, so no listing finds them: the recorded `down`
+ * is the only handle, safe to run on a stack that is already gone. Any live
+ * session in the checkout shares the stack and keeps it.
  */
 async function sweepStacks(pass: SweepPass, run: RunEntry): Promise<void> {
 	const { projectName, root } = run;
@@ -1018,9 +986,8 @@ async function sweepStacks(pass: SweepPass, run: RunEntry): Promise<void> {
 /**
  * Stamp the moment a stack's owner was first found gone.
  *
- * Written into the registry so the next pass counts from the same moment, and
- * onto the in-memory entry so this pass decides with it. A write that fails
- * leaves the entry unstamped, which reads as "only just noticed": the stack
+ * In the registry, so the next pass counts from the same moment, and on the
+ * in-memory entry for this one. A failed write leaves it unstamped: the stack
  * waits a pass longer rather than coming down early.
  */
 async function stampLostOwners(
@@ -1039,17 +1006,16 @@ async function stampLostOwners(
 }
 
 /**
- * Entries whose containers are gone, as read: {@link retireRuns} drops
+ * Entries with no stack left in `remaining`, as read: {@link retireRuns} drops
  * each only while it is still that entry.
  *
- * Only when the runtime that holds them answered: from a daemon that is down,
- * an empty listing means "cannot tell", and retiring on that would throw away
- * the only record of a stack that is still there. A checkout that no longer
- * exists is the one case that needs no listing to be sure.
+ * Only when the runtime that holds them answered: retiring on the silence of a
+ * daemon that is down would throw away the only record of a stack that is
+ * still there. A deleted checkout needs no listing to be sure.
  */
 function finishedRuns(
 	runs: RunEntry[],
-	groups: ContainerGroup[],
+	remaining: ContainerGroup[],
 	answered: ContainerRuntimeName[],
 	alive: (run: RunEntry) => boolean,
 ): RunEntry[] {
@@ -1062,7 +1028,7 @@ function finishedRuns(
 	return runs.filter(
 		(run) =>
 			!alive(run) &&
-			!groups.some((group) => sameStack(group, run)) &&
+			!remaining.some((group) => sameStack(group, run)) &&
 			// Its stacks are only recorded here; retiring would orphan them.
 			!hasRecordedStacks(run) &&
 			(runtimeAnswered(run) || checkoutDeleted(run.root)),

@@ -31,7 +31,7 @@ Terms whose meaning matters across buncargo. Use them this way in code, comments
 | App               | A dev server or other process from `apps`, spawned and supervised by buncargo.                                       |
 | Worker            | An app with no endpoint. Ownership is claimed per checkout so two consumers never run at once.                       |
 | Essential         | The default. An app with `essential: false` is parked when it exits instead of ending the run.                        |
-| Wave / layer      | Apps start in two tunnel phases; `startAfter` splits a phase into layers. Without it a phase is one layer.            |
+| Wave / layer      | Apps start in tunnel phases. Within one, an app starts the moment its own `startAfter` apps are ready.               |
 | Attached app      | The app holding the terminal in stream mode (`interactive`). In the TUI every app has its own pseudo-terminal.       |
 | Capture           | A value read from an app's output (a URL, a token), with optional `label` and `env` names.                            |
 | Integration       | A plain `BuncargoIntegration` object (`expo()`, `shopify()`, `supabase()`) applied to the config before validation.  |

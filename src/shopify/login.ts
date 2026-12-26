@@ -1,21 +1,14 @@
 import {
 	APP_INFO_TIMEOUT_MS,
-	isShopifySessionCurrent,
+	isShopifySessionExpired,
 	readShopifySession,
 	shopifyAppInfo,
 	shopifyLogin,
 } from "./cli";
 
 /**
- * Make sure the Shopify CLI session is usable before `shopify app dev`
- * starts, while the real terminal is still there: a login that fails inside
- * the run fails with "unable to prompt" and takes the extensions down with it.
- *
- * A stored session that has not expired is trusted (no process spawned). An
- * expired one is renewed by a cheap authenticated command, `app info`, which
- * refreshes the token itself or asks to log in; only if that fails does it
- * fall back to `shopify auth login`. Without a terminal nothing can prompt,
- * so it fails with the command to run instead.
+ * Runs while the real terminal is still there: inside the run a login fails
+ * with "unable to prompt" and takes the extensions down with it.
  */
 export function ensureShopifyLogin(input: {
 	root: string;
@@ -32,7 +25,10 @@ export function ensureShopifyLogin(input: {
 
 	const session = readShopifySession(input.sessionFile);
 
-	if (session && isShopifySessionCurrent(session)) return;
+	// An unreadable expiry is not trusted: the CLI is asked instead.
+	const current =
+		session?.expiresAt && !isShopifySessionExpired(session, Date.now());
+	if (current) return;
 
 	const appInfoAnswers =
 		session &&

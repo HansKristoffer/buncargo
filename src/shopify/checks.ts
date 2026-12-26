@@ -46,15 +46,22 @@ function extensionApiVersions(root: string): Map<string, string> {
 	return versions;
 }
 
-function subscriptionKeys(config: ShopifyAppConfig): string[] {
-	return config.webhooks
-		.flatMap((subscription) =>
-			[
-				...(subscription.topics ?? []),
-				...(subscription.compliance_topics ?? []),
-			].map((topic) => `${topic} -> ${subscription.uri}`),
-		)
-		.sort();
+/** What two configs should share, as a difference names it. */
+function sharedEntries(config: ShopifyAppConfig): string[] {
+	const webhooks = config.webhooks.flatMap(
+		({ topics = [], compliance_topics = [], uri }) =>
+			[...topics, ...compliance_topics].map(
+				(topic) => `webhook ${topic} -> ${uri}`,
+			),
+	);
+	return [...config.scopes.map((scope) => `scope ${scope}`), ...webhooks];
+}
+
+function onlyIn(config: ShopifyAppConfig, other: ShopifyAppConfig): string[] {
+	const others = sharedEntries(other);
+	return sharedEntries(config)
+		.filter((entry) => !others.includes(entry))
+		.map((entry) => `${entry} only in ${config.name}`);
 }
 
 function proxyKey(config: ShopifyAppConfig): string | undefined {
@@ -69,18 +76,6 @@ function proxyKey(config: ShopifyAppConfig): string | undefined {
 		// Already a path.
 	}
 	return `${config.appProxy.prefix}/${config.appProxy.subpath} -> ${path}`;
-}
-
-function differences(label: string, a: string[], b: string[]): string[] {
-	const setA = new Set(a);
-	const setB = new Set(b);
-	const onlyA = a.filter((entry) => !setB.has(entry));
-	const onlyB = b.filter((entry) => !setA.has(entry));
-
-	return [
-		...onlyA.map((entry) => `${label} ${entry} only in the first`),
-		...onlyB.map((entry) => `${label} ${entry} only in the second`),
-	];
 }
 
 /** `input.config` is the name passed to `--config`. */
@@ -102,20 +97,7 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 				failed("`shopify` is not in node_modules/.bin or on PATH"),
 			fix: "bun add -d @shopify/cli",
 		},
-		{
-			name: "Shopify CLI version is tested (3.90 and newer, below 5)",
-			fast: false,
-			severity: "warning",
-			check: async ({ root }) => {
-				const bin = shopifyCli.resolve([root]);
-				const version = await sharedRead(`shopify:version:${root}:${bin}`, () =>
-					shopifyCli.version(bin, root),
-				);
-				return (
-					!version || shopifyCli.isTested(version) || failed(`found ${version}`)
-				);
-			},
-		},
+		shopifyCli.testedVersionCheck("Shopify"),
 		{
 			name: "Logged in to Shopify",
 			fast: false,
@@ -179,8 +161,6 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			},
 		},
 		{
-			// The one that matters on every run: without it Shopify CLI starts a
-			// second API and a second Vite beside buncargo's.
 			name: `${input.config} web_directories is ${SHOPIFY_WEB_DIR}`,
 			check: ({ root }) => {
 				const dirs = read(root).webDirectories;
@@ -252,16 +232,8 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 
 				const problems = rest.flatMap((other) =>
 					[
-						...differences(
-							"scope",
-							first.scopes.toSorted(),
-							other.scopes.toSorted(),
-						),
-						...differences(
-							"webhook",
-							subscriptionKeys(first),
-							subscriptionKeys(other),
-						),
+						...onlyIn(first, other),
+						...onlyIn(other, first),
 						...(proxyKey(first) !== proxyKey(other)
 							? [`app_proxy ${proxyKey(first)} vs ${proxyKey(other)}`]
 							: []),

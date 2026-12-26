@@ -1,4 +1,4 @@
-import type { AppConfig, SecretsScopeInput } from "./app";
+import type { AnyApps, SecretsScopeInput } from "./app";
 import type {
 	ComputedLoopbackUrls,
 	ComputedPorts,
@@ -6,8 +6,8 @@ import type {
 	ComputedUrls,
 } from "./computed";
 import type { PortAllocationMode } from "./config";
-import type { LinkConfig, ResolvedLinks } from "./links";
-import type { ServiceConfig } from "./service";
+import type { AnyLinks, ResolvedLinks } from "./links";
+import type { AnyServices } from "./service";
 
 /** Execution options for the exec helper. */
 export interface ExecOptions {
@@ -48,9 +48,9 @@ export interface ExecResult {
 
 /** Context passed to hooks for executing commands and accessing environment. */
 export interface HookContext<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
+	TLinks extends AnyLinks = AnyLinks,
 > {
 	/** Selected names for this operation; requiredApps/Compose dependencies are expanded. */
 	selectedApps?: readonly Extract<keyof TApps, string>[];
@@ -127,9 +127,9 @@ export interface CaptureEvent {
 
 /** Lifecycle hooks for customizing the dev environment. */
 export interface DevHooks<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
+	TLinks extends AnyLinks = AnyLinks,
 > {
 	/** After database readiness and before automatic/custom migrations. Skipped in containers-only mode. */
 	beforeMigrations?: (

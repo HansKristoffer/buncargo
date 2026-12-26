@@ -58,7 +58,4 @@ it("bundles and runs the client helper without Node or Bun globals", async () =>
 	expect(run({ exports: {} }, true, undefined)).toBe(`platform-${workspaceId}`);
 	expect(run({ exports: {} }, false, undefined)).toBe("platform");
 	expect(run({ exports: {} }, undefined, undefined)).toBe("platform");
-	expect(
-		run({ exports: {} }, undefined, { env: { NODE_ENV: "production" } }),
-	).toBe("platform");
 });

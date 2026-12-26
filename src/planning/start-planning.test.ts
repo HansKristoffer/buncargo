@@ -1,10 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps, resolveServices } from "../config/resolve";
-import {
-	getComposeServiceName,
-	planStart,
-	resolveSelectedApps,
-} from "./start-planning";
+import { planStart, resolveSelectedApps } from "./start-planning";
 
 describe("resolveSelectedApps", () => {
 	it("expands selected apps through transitive requiredApps", () => {
@@ -118,22 +114,6 @@ describe("a config with services and no apps", () => {
 				{},
 			).requiredServiceKeys,
 		).toEqual([]);
-	});
-});
-
-describe("getComposeServiceName", () => {
-	it("uses serviceName override when present", () => {
-		expect(
-			getComposeServiceName(
-				resolveServices({
-					postgres: {
-						port: 5432,
-						serviceName: "database",
-					},
-				}),
-				"postgres",
-			),
-		).toBe("database");
 	});
 });
 

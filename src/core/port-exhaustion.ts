@@ -104,7 +104,7 @@ function reclaimTier(key: string, claim: OffsetClaim, now: number): number {
 	return 3;
 }
 
-/** Whether a claim may give its block up: idle, and not used in the last {@link RECLAIM_MIN_IDLE_MS} (deleted checkouts bypass the grace period). */
+/** Whether a claim may give its block up. Deleted checkouts bypass {@link RECLAIM_MIN_IDLE_MS}. */
 function reclaimable(
 	key: string,
 	claim: OffsetClaim,
@@ -117,13 +117,9 @@ function reclaimable(
 }
 
 /**
- * Which claims a full range reclaims, or undefined when none can go: blocks
- * whose claims are all reclaimable are ranked by priority tier first
- * (deleted checkouts, then abandoned throwaway runs, then idle-TTL-expired
- * checkouts >= 7d, then live idle checkouts), and within the same tier by
- * least recently used (judged by the most recent claim on the block). Ties go
- * to the scan order, so the choice is the same on every machine with the same
- * claims.
+ * Which claims a full range reclaims, or undefined when none can go: the block
+ * of the lowest {@link reclaimTier}, then the least recently used (judged by the
+ * most recent claim on it), then scan order.
  */
 export function chooseReclaim(
 	blocked: readonly BlockedOffset[],
@@ -282,7 +278,7 @@ export function describePortExhaustion(
 			? ["Claims in the way, least recently used first:", ...holderLines]
 			: []),
 		...unclaimedLine,
-		"Free one: stop a checkout you no longer need (`buncargo stop --all --root <path>`) and drop its claims (`buncargo ports release --root <path>`), or free the blocks of checkouts idle for a week (`buncargo ports release --idle=7d`)." +
+		"Free one: stop a checkout you no longer need (`buncargo stop --root <path>`) and drop its claims (`buncargo ports release --root <path>`), or free the blocks of checkouts idle for a week (`buncargo ports release --idle=7d`)." +
 			selfReclaim,
 		...pin,
 	].join("\n");

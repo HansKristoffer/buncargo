@@ -5,29 +5,13 @@ import { defineListRegistry } from "../registry-file";
 import { chownToInvokingUser, stateFilePath } from "../state-paths";
 
 /**
- * The certificate names each project wants, remembered across runs.
- *
- * One leaf serves every project on the machine. Minted from the route registry
- * alone, it would lose a project's names when the project stops, and starting
- * it again would remint, which rebinds the daemon and drops every proxied
- * websocket, including other projects' HMR sockets.
- *
- * Keyed by repo root, which is also how an entry is retired: a worktree that
- * has been deleted is gone from disk, and its names go with it. That is the
- * one signal available: a route disappears whenever a run ends, and cannot
- * distinguish "stopped" from "removed".
+ * The certificate names each project wants, remembered across runs, so a
+ * project that stops and starts again forces no remint (which drops every
+ * proxied websocket). Retired only when the checkout is gone from disk: a
+ * missing route cannot tell "stopped" from "removed".
  */
 
 const REGISTRY_VERSION = 1;
-
-/**
- * How many roots to remember.
- *
- * Generous: entries are small and are already pruned by directory existence.
- * The cap only bounds a machine that creates and deletes checkouts faster than
- * anything reads this file.
- */
-const MAX_ROOTS = 200;
 
 export function getCertNamesPath(): string {
 	return stateFilePath("cert-names.json");
@@ -38,6 +22,7 @@ const isCertNameEntry = object({
 	root: isString,
 	/** Hostnames and wildcards, as `certificateHostnames` produced them. */
 	names: arrayOf(isString),
+	/** Read by nothing here, but installed CLIs require it. */
 	updatedAt: isString,
 });
 
@@ -50,18 +35,11 @@ const registry = defineListRegistry<CertNameEntry>({
 	afterWrite: chownToInvokingUser,
 });
 
-function byNewestFirst(a: CertNameEntry, b: CertNameEntry): number {
-	return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-}
-
-/** Drop entries whose checkout is gone, and cap what is left. */
+/** Drop entries whose checkout is gone. */
 export function pruneCertNameEntries(
 	entries: CertNameEntry[],
 ): CertNameEntry[] {
-	return entries
-		.filter((entry) => !checkoutDeleted(entry.root))
-		.sort(byNewestFirst)
-		.slice(0, MAX_ROOTS);
+	return entries.filter((entry) => !checkoutDeleted(entry.root));
 }
 
 /**
@@ -80,8 +58,6 @@ export async function rememberCertNames(input: {
 
 	// An empty name list is never a recording: a caller that only wants the
 	// union must not be able to erase a project's coverage by omission.
-	// An entry is retired only when its checkout is gone from disk
-	// (`pruneCertNameEntries`); `hosts uninstall` removes the whole file.
 	const { root } = input;
 	const names = [...new Set(input.names)].sort();
 	const current = live.find((entry) => entry.root === root);

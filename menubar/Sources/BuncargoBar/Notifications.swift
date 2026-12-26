@@ -37,8 +37,7 @@ enum Notifier {
     }
 
     static func runStarted(_ run: Run) {
-        guard isAvailable, let primary = run.primary else { return }
-        let url = primary.preferredURL(hostsActive: run.hosts?.active ?? false)
+        guard isAvailable, let primary = run.primary, let url = primary.openUrl else { return }
 
         let content = UNMutableNotificationContent()
         content.title = "\(run.projectName) · \(run.title) started"
@@ -61,7 +60,7 @@ enum Notifier {
     nonisolated static func newlyStarted(runs: [Run], announced: inout Set<String>) -> [Run] {
         announced.formIntersection(Set(runs.map(key)))
         return runs.filter { run in
-            run.primary?.state.isUp == true && announced.insert(key(run)).inserted
+            run.primary?.status.isUp == true && announced.insert(key(run)).inserted
         }
     }
 }

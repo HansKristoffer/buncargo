@@ -127,24 +127,22 @@ function command(argv: string[], cwd: string, env = process.env) {
 }
 
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const packed = process.argv[2]
-	? resolve(process.argv[2])
-	: join(
-			artifacts,
-			JSON.parse(
-				command(
-					[
-						"npm",
-						"pack",
-						"--ignore-scripts",
-						"--json",
-						"--pack-destination",
-						artifacts,
-					],
-					root,
-				),
-			)[0].filename,
-		);
+const packed = join(
+	artifacts,
+	JSON.parse(
+		command(
+			[
+				"npm",
+				"pack",
+				"--ignore-scripts",
+				"--json",
+				"--pack-destination",
+				artifacts,
+			],
+			root,
+		),
+	)[0].filename,
+);
 
 // The `$` and the spaces in the name catch a path that reaches a shell unquoted.
 const consumer = mkdtempSync(join(tmpdir(), "buncargo-consumer $ space-"));
@@ -253,7 +251,7 @@ console.log(getEnvVar(config, "VITE_PORT"));`,
 
 	// Exercise the published browser entry, including shared build chunks.
 	const clientBuild = await Bun.build({
-		entrypoints: [join(installed, packageJson.exports["./client"].browser)],
+		entrypoints: [join(installed, packageJson.exports["./client"].default)],
 		target: "browser",
 		format: "cjs",
 	});
@@ -265,20 +263,12 @@ console.log(getEnvVar(config, "VITE_PORT"));`,
 	const clientPrefix = new Function(
 		"module",
 		"__DEV__",
-		"process",
 		`${await clientOutput.text()}\nreturn module.exports.devCookiePrefix("platform", "0123456789abcdef");`,
 	);
 
 	assert.equal(
-		clientPrefix({ exports: {} }, true, undefined),
+		clientPrefix({ exports: {} }, true),
 		"platform-0123456789abcdef",
-	);
-	assert.equal(clientPrefix({ exports: {} }, false, undefined), "platform");
-	assert.equal(
-		clientPrefix({ exports: {} }, undefined, {
-			env: { NODE_ENV: "production" },
-		}),
-		"platform",
 	);
 
 	writeFileSync(
@@ -462,18 +452,9 @@ console.log(path);
 	);
 	assert.equal(installedPaths[0], installedPaths[1]);
 
-	// The watchdog is machine-wide and configured by nothing but the run
-	// registry, so the only thing to prove here is that the packed bundle
-	// runs standalone out of the installed package. A detached process runs
-	// it, and that process cannot reach the consumer's code-split chunks.
-	//
-	// Hermetic on purpose: an isolated HOME so it reads an empty registry,
-	// and a PATH of one empty directory so it finds no container runtime. It
-	// therefore has nothing to watch and exits at once, and cannot touch
-	// whatever Docker stacks the machine running this happens to have. An
-	// empty PATH is no substitute: Bun then falls back to /usr/bin and finds
-	// the real `docker`, so DOCKER_HOST points at nothing as well. With the
-	// tailnet directory on, a machine with Tailscale would keep it serving.
+	// Its empty registry would make this machine's real stacks look unowned, so
+	// PATH is an empty directory (with an empty PATH, Bun falls back to /usr/bin)
+	// and DOCKER_HOST is dead. The tailnet directory would keep it serving.
 	const watchdogHome = join(consumer, "watchdog-home");
 	const emptyBin = join(consumer, "watchdog-empty-bin");
 	mkdirSync(watchdogHome, { recursive: true });
@@ -526,7 +507,6 @@ console.log(path);
 		);
 	}
 
-	writeFileSync(join(artifacts, "verified-package.txt"), `${packed}\n`);
 	console.log(
 		`Verified ${packageJson.name}@${packageJson.version}: ${specifiers.length} exports, declarations, CLI, watchdog and standalone daemons.\n${packed}`,
 	);

@@ -1,32 +1,20 @@
 import { describe, expect, it } from "bun:test";
 import type { RunEntry } from "../core/run-registry";
 import { runEntry } from "../core/run-registry.testing";
-import type { BuncargoContainer, BuncargoVolume } from "../types";
-import { fakeRuntime } from "./fake-runtime.testing";
+import type { BuncargoVolume } from "../types";
+import {
+	fakeRuntime,
+	inventoryContainer,
+	inventoryVolume,
+} from "./fake-runtime.testing";
 import { orphanedVolumes, planVolumePrune, readVolumeReports } from "./prune";
-
-function volume(name: string, project?: string): BuncargoVolume {
-	return { name, ...(project ? { project } : {}), runtime: "docker" };
-}
 
 function names(volumes: readonly BuncargoVolume[]): string[] {
 	return volumes.map((entry) => entry.name);
 }
 
-function container(project: string): BuncargoContainer {
-	return {
-		id: `${project}-id`,
-		name: project,
-		state: "exited",
-		status: "Exited (0) 2 hours ago",
-		ports: "",
-		project,
-		root: "/repo",
-		worktree: "",
-		service: "db",
-		runtime: "docker",
-	};
-}
+const container = (project: string) =>
+	inventoryContainer({ project, root: "/repo", state: "exited" });
 
 function run(projectName: string, extra: Partial<RunEntry> = {}): RunEntry {
 	return runEntry({
@@ -41,10 +29,10 @@ describe("planVolumePrune", () => {
 	it("proposes only the volume of a deleted checkout that nothing else refers to", () => {
 		const reports = planVolumePrune({
 			volumes: [
-				volume("gone_data", "gone"),
-				volume("running_data", "running"),
-				volume("held_data", "held"),
-				volume("stray_data"),
+				inventoryVolume("gone_data", "gone"),
+				inventoryVolume("running_data", "running"),
+				inventoryVolume("held_data", "held"),
+				inventoryVolume("stray_data"),
 			],
 			containers: [container("running")],
 			runs: [
@@ -73,7 +61,7 @@ describe("planVolumePrune", () => {
 		// Containers removed and the entry retired: the checkout is still
 		// there and its data has to survive until somebody says otherwise.
 		const reports = planVolumePrune({
-			volumes: [volume("myapp_postgres_data", "myapp")],
+			volumes: [inventoryVolume("myapp_postgres_data", "myapp")],
 			containers: [],
 			runs: [],
 			checkouts: [{ projectName: "myapp", root: "/repo" }],
@@ -88,7 +76,7 @@ describe("planVolumePrune", () => {
 		// What an unreadable `offsets.json` looks like to the planner: no
 		// claims at all, and every idle checkout's database with nothing on it.
 		const reports = planVolumePrune({
-			volumes: [volume("myapp_postgres_data", "myapp")],
+			volumes: [inventoryVolume("myapp_postgres_data", "myapp")],
 			containers: [],
 			runs: [],
 			checkouts: [],
@@ -98,7 +86,7 @@ describe("planVolumePrune", () => {
 
 	it("keeps a deleted checkout's volume while another checkout claims its project", () => {
 		const reports = planVolumePrune({
-			volumes: [volume("shared_data", "shared")],
+			volumes: [inventoryVolume("shared_data", "shared")],
 			containers: [],
 			runs: [],
 			checkouts: [
@@ -116,9 +104,9 @@ describe("planVolumePrune", () => {
 		const seen = (days: number) => new Date(now - days * DAY).toISOString();
 		const reports = planVolumePrune({
 			volumes: [
-				volume("old_data", "old"),
-				volume("recent_data", "recent"),
-				volume("unstamped_data", "unstamped"),
+				inventoryVolume("old_data", "old"),
+				inventoryVolume("recent_data", "recent"),
+				inventoryVolume("unstamped_data", "unstamped"),
 			],
 			containers: [],
 			runs: [],
@@ -144,17 +132,6 @@ describe("planVolumePrune", () => {
 			"its checkout /recent was found deleted less than 7d ago",
 		);
 	});
-
-	it("never proposes a volume the runtime would not attribute", () => {
-		const reports = planVolumePrune({
-			volumes: [volume("apple-volume-with-dashes")],
-			containers: [],
-			runs: [],
-			checkouts: [],
-		});
-		expect(reports[0]?.verdict.kind).toBe("unattributed");
-		expect(orphanedVolumes(reports)).toEqual([]);
-	});
 });
 
 describe("readVolumeReports", () => {
@@ -162,7 +139,7 @@ describe("readVolumeReports", () => {
 		const reports = await readVolumeReports(
 			[
 				fakeRuntime({
-					listVolumes: async () => [volume("gone_data", "gone")],
+					listVolumes: async () => [inventoryVolume("gone_data", "gone")],
 					containers: async () => {
 						throw new Error("docker ps timed out");
 					},

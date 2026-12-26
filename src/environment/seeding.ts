@@ -1,23 +1,25 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isRecord } from "hanzio";
-import { withDeadline, withSignal } from "../core/deadline";
-import { toUrlMap, type UrlMap } from "../core/ports";
-import { type ExecResult, execAsync } from "../core/process";
+import { getErrorMessage, isRecord } from "hanzio";
+import { pollUntil, withDeadline } from "../core/deadline";
+import type { RunFailureCode, TaggedError } from "../core/errors";
+import type { UrlMap } from "../core/ports";
+import { execAsync } from "../core/process";
+import { shellQuote } from "../core/shell-quote";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
 import { resolvePrismaConfig } from "../prisma/config";
+import { postgresUrl } from "../prisma/foreign-urls";
+import { clientUrl, queryPostgres } from "../prisma/postgres-query";
 import type {
+	AnyApps,
+	AnyServices,
 	ExecOptions,
+	ExecResult,
 	SeedCheckContext,
 	SeedOutcome,
 	SeedRunOptions,
 } from "../types";
-import type {
-	AnyApps,
-	AnyServices,
-	DevEnvContext,
-	StartSelection,
-} from "./context";
+import type { DevEnvContext, StartSelection } from "./context";
 import type { DevEnvVarsApi } from "./env-vars";
 
 const BUN_SCRIPT_COMMAND =
@@ -58,56 +60,93 @@ function seedInvocation(
 	return [process.execPath, "--eval", wrapped];
 }
 
-function isPostgresUrl(value: string): boolean {
-	const protocol = URL.parse(value)?.protocol;
-	return protocol === "postgres:" || protocol === "postgresql:";
+/** How long a database may take to say whether a table has rows. */
+const CHECK_TABLE_TIMEOUT_MS = 30_000;
+/** How long one client waits before the other is asked. */
+const CHECK_TABLE_ATTEMPT_MS = 10_000;
+
+/** `checkTable` got no answer, so whether to seed is unknown and nothing is seeded. */
+export class SeedCheckError extends Error implements TaggedError {
+	readonly _tag = "SeedCheckFailed";
+	readonly failureCode: RunFailureCode = "SEED_FAILED";
+	readonly hints = [
+		"The seed did not run, because the table may already have rows. Check that the database is up and its credentials are right, then start again.",
+		"To seed without checking: `buncargo dev --seed`.",
+	];
+
+	constructor(tableName: string, service: string, reason: string) {
+		super(
+			`Could not check whether table "${tableName}" of service "${service}" has rows, so it was not seeded: ${reason}`,
+		);
+		this.name = "SeedCheckError";
+	}
 }
 
-const CHECK_TABLE_SQL_TIMEOUT_MS = 2000;
+/** SQLSTATE undefined_table and invalid_catalog_name: answers, as neither can hold rows. */
+const MISSING_STATES = ["42P01", "3D000"];
+
+/** The SQLSTATE Postgres refused a query with; undefined when it never answered. */
+function sqlStateOf(error: unknown): string | undefined {
+	const code = isRecord(error) ? String(error.errno ?? error.code) : "";
+	return /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
+}
 
 /**
- * Probe whether `tableName` has at least one row via native `Bun.SQL`,
- * avoiding a `psql` subprocess and full-table `COUNT(*)`. Returns `undefined`
- * when `Bun.SQL` cannot connect so callers can fall back to `exec`.
+ * Whether `tableName` has at least one row: asked through `Bun.SQL`, then
+ * through `psql`, and again while the database is unreachable or starting.
+ * Throws the reason when neither gets an answer.
  */
-async function tableHasRowsViaSql(
-	url: string,
-	tableName: string,
-	signal: AbortSignal,
-): Promise<boolean | undefined> {
-	if (!isPostgresUrl(url)) return undefined;
-	signal.throwIfAborted();
+export async function tableHasRows(input: {
+	url: string;
+	tableName: string;
+	exec: (cmd: string, options: ExecOptions) => Promise<ExecResult>;
+	signal: AbortSignal;
+	timeoutMs: number;
+	attemptMs: number;
+}): Promise<boolean> {
+	const { url, signal, attemptMs } = input;
+	const query = `SELECT 1 FROM "${input.tableName.replaceAll('"', '""')}" LIMIT 1`;
+	let reason = "";
 
-	const escaped = tableName.replaceAll('"', '""');
-	try {
-		return await withDeadline(
-			async (querySignal) => {
-				// Node consumers can import the library without loading this Bun-only shortcut.
-				const { SQL } = await import("bun");
-				querySignal.throwIfAborted();
-				const sql = new SQL(url, { max: 1, connectionTimeout: 2 });
-				const query = sql
-					.unsafe(`SELECT 1 FROM "${escaped}" LIMIT 1`)
-					.execute();
-				const cancel = () => query.cancel();
-				querySignal.addEventListener("abort", cancel, { once: true });
-				try {
-					const rows = await withSignal(query, querySignal);
-					return Array.isArray(rows) && rows.length > 0;
-				} finally {
-					querySignal.removeEventListener("abort", cancel);
-					await sql.close({ timeout: 0 }).catch(() => {});
+	const answer = await pollUntil(
+		async () => {
+			let sqlState: string | undefined;
+			try {
+				const rows = await queryPostgres(url, query, attemptMs, signal);
+				return { hasRows: rows.length > 0 };
+			} catch (error) {
+				signal.throwIfAborted();
+				sqlState = sqlStateOf(error);
+				if (sqlState && MISSING_STATES.includes(sqlState)) {
+					return { hasRows: false };
 				}
-			},
-			CHECK_TABLE_SQL_TIMEOUT_MS,
-			signal,
-		);
-	} catch (error) {
-		if (signal.aborted) throw error;
-		// SQLSTATE 42P01 = undefined_table: answered cleanly by Postgres, needs seed.
-		const code = isRecord(error) ? String(error.errno ?? error.code ?? "") : "";
-		return code === "42P01" ? false : undefined;
-	}
+				reason = getErrorMessage(error);
+			}
+
+			// The URL goes through the environment: a failure can print the command.
+			const psql = await input.exec(
+				`psql -X -w -v VERBOSITY=verbose -tAc ${shellQuote(query)} "$CHECK_TABLE_URL"`,
+				{
+					env: { CHECK_TABLE_URL: clientUrl(url) },
+					throwOnError: false,
+					secrets: false,
+					timeoutMs: attemptMs,
+				},
+			);
+			if (psql.exitCode === 0) return { hasRows: psql.stdout.trim() !== "" };
+			if (MISSING_STATES.some((state) => psql.stderr.includes(` ${state}: `))) {
+				return { hasRows: false };
+			}
+			reason += `; ${psql.stderr.trim().split("\n")[0]}`;
+
+			// Connection, resource and shutdown/startup states pass; others do not.
+			if (sqlState && !/^(08|53|57)/.test(sqlState)) throw new Error(reason);
+			return undefined;
+		},
+		{ timeoutMs: input.timeoutMs, intervalMs: 500, signal },
+	);
+	if (!answer) throw new Error(reason);
+	return answer.hasRows;
 }
 
 function createCheckTableHelper(
@@ -117,29 +156,29 @@ function createCheckTableHelper(
 	log: (line: string) => void,
 	signal: AbortSignal,
 ): SeedCheckContext<AnyServices, AnyApps>["checkTable"] {
-	/** The `psql` way, for when `Bun.SQL` cannot connect. */
-	async function tableHasRowsViaPsql(url: string, tableName: string) {
-		const escaped = tableName.replaceAll('"', '""');
-		const { exitCode, stdout } = await exec(
-			`psql "${url}" -tAc 'SELECT 1 FROM "${escaped}" LIMIT 1'`,
-			{ throwOnError: false, secrets: false },
-		);
-		return exitCode === 0 && stdout.trim() !== "";
-	}
-
 	return async (tableName: string, service?: string): Promise<boolean> => {
 		const serviceName = service ?? defaultService;
-		const serviceUrl = urls[serviceName];
-		if (!serviceUrl) {
+		const url = urls[serviceName];
+		if (!url) {
 			console.warn(
 				formatWarn(`Service "${serviceName}" not found for checkTable`),
 			);
 			return true;
 		}
+		// Only Postgres can be asked: any other service seeds every time.
+		if (!postgresUrl(url)) return true;
 
-		const hasRows =
-			(await tableHasRowsViaSql(serviceUrl, tableName, signal)) ??
-			(await tableHasRowsViaPsql(serviceUrl, tableName));
+		const hasRows = await tableHasRows({
+			url,
+			tableName,
+			exec,
+			signal,
+			timeoutMs: CHECK_TABLE_TIMEOUT_MS,
+			attemptMs: CHECK_TABLE_ATTEMPT_MS,
+		}).catch((error: unknown) => {
+			signal.throwIfAborted();
+			throw new SeedCheckError(tableName, serviceName, getErrorMessage(error));
+		});
 		if (hasRows) {
 			log(formatStep(`📊 Table "${tableName}" already has rows`));
 		}
@@ -180,13 +219,8 @@ export async function runSeedIfNeeded(
 		const shouldSeed = await withDeadline(
 			async (signal) => {
 				const checkTable = createCheckTableHelper(
-					toUrlMap(ctx.urls),
-					(cmd, execOptions) =>
-						envVars.exec(cmd, {
-							...execOptions,
-							signal,
-							timeoutMs: SEED_TIMEOUT_MS,
-						}),
+					ctx.urls,
+					(cmd, execOptions) => envVars.exec(cmd, { ...execOptions, signal }),
 					resolvePrismaConfig(ctx.config.prisma).service,
 					ctx.output.log,
 					signal,
@@ -198,7 +232,13 @@ export async function runSeedIfNeeded(
 			},
 			SEED_TIMEOUT_MS,
 			options.signal,
-		);
+		).catch((error: unknown) => {
+			// For `buncargo logs seed`, as a failed command's own output is.
+			if (!options.signal?.aborted) {
+				options.onOutputLine?.(getErrorMessage(error));
+			}
+			throw error;
+		});
 		if (!shouldSeed) {
 			if (verbose) {
 				ctx.output.log(

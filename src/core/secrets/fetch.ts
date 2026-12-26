@@ -1,4 +1,4 @@
-import { anySignal, getErrorMessage, timeoutSignal } from "hanzio";
+import { anySignal, getErrorMessage } from "hanzio";
 import { registerAbortCleanup } from "../deadline";
 import { isTimeoutError } from "../errors";
 import { formatStep, formatWarn } from "../style";
@@ -25,16 +25,9 @@ import {
 import { SharedRequestCache } from "./shared-request";
 
 /**
- * Infisical, fetched once per folder per process, the way hanzio fetches it.
- *
- * Concurrent Infisical CLI processes hang indefinitely (reproduced with four
- * `user get token` calls on 0.41.98), which is what a monorepo does when three
- * apps each run their own loader at startup. So buncargo fetches here and
- * hands the values to the children: their loaders find the keys in
- * `process.env` and never spawn the CLI at all.
- *
- * Values are never logged, never written to a state file, and never put in an
- * error message: neither the CLI's stderr nor a response body is echoed.
+ * Infisical, fetched once per folder per process and handed to the children:
+ * concurrent Infisical CLI processes, one per app's own loader, hang for good.
+ * Values are never logged, written to a state file or put in an error message.
  */
 
 const cache = new SharedRequestCache<Record<string, string>>();
@@ -106,29 +99,19 @@ async function listSecrets(
 /** The scope's secrets, through its `only` and `exclude`. Throws when the fetch fails. */
 export async function fetchScopeSecrets(
 	scope: InfisicalScope,
-	options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {},
+	options: { signal?: AbortSignal } = {},
 ): Promise<Record<string, string>> {
 	options.signal?.throwIfAborted();
-	const env = options.env ?? process.env;
-	const credentials = machineCredentials(env, scope.siteUrl);
+	const credentials = machineCredentials(scope.siteUrl);
 	const key = `${folderKey(scope)}|${credentialKey(credentials)}`;
-	const cached = cache.peek(key);
-	if (cached !== undefined) {
-		return filterScopeKeys(scope, cached);
-	}
 	const timeout = AbortSignal.timeout(LOAD_TIMEOUT_MS);
 	const waitSignal = anySignal(options.signal, timeout);
 	const pending = cache.get(
 		key,
-		async (sharedSignal) => {
-			// Transport has its own ceiling: a caller that stops waiting never
-			// ends the request or authentication another caller waits on.
-			const signal = timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal);
-			signal.throwIfAborted();
-			return await withScopeToken(scope, credentials, signal, (token) =>
+		(signal) =>
+			withScopeToken(scope, credentials, signal, (token) =>
 				listSecrets(scope, token, signal),
-			);
-		},
+			),
 		waitSignal,
 	);
 	if (options.signal) registerAbortCleanup(options.signal, pending);
@@ -147,7 +130,7 @@ export async function fetchScopeSecrets(
 	}
 }
 
-/** Forget every fetched scope. Tests only: a run wants exactly one fetch. */
+/** @internal A test forgets every fetched scope; a run wants exactly one fetch. */
 export function clearScopeSecretsCache(): void {
 	cache.clear();
 	clearAuthCache();

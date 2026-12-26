@@ -2,6 +2,7 @@ import { getErrorMessage } from "hanzio";
 import {
 	foreignStackOf,
 	isContainerUp,
+	runFor,
 	type SweepResult,
 	sweepOrphanedContainers,
 } from "../../../container-runtime";
@@ -23,11 +24,9 @@ import {
 import {
 	getRunsPath,
 	holdExpiry,
-	newestLifecycleFirst,
 	type RunEntry,
 	runPhase,
 } from "../../../core/run-registry";
-import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "../../../core/watchdog-constants";
 import { describeSwept } from "../../../core/watchdog-loop";
 import { BASE_EXITS, defineCommand } from "../../command-spec";
 import type { LsJson } from "../../json-documents";
@@ -39,7 +38,7 @@ import * as log from "../../log";
  */
 export function describeFinishedRun(run: RunEntry, now: number): string {
 	const ended = runPhase(run, false) === "released" ? "released" : "owner gone";
-	const expiry = holdExpiry(run, WATCHDOG_OWNER_DEAD_GRACE_MS);
+	const expiry = holdExpiry(run);
 	if (!expiry) {
 		const kept = run.hold.kind === "checkout";
 		return kept ? `${ended}; held until this checkout is removed` : ended;
@@ -60,36 +59,32 @@ export function buildLsJson(
 	},
 ): LsJson {
 	const { now, proxy, connections } = options;
+	const isLive = (run: RunEntry) => result.liveSessions.has(run.sessionId);
 	const environments: LsJson["environments"] = [];
 	for (const group of result.remaining) {
-		const first = group.containers[0];
-		if (!first) continue;
+		const [first] = group.containers;
 		// The registry says who each stack belongs to, which the labels cannot:
 		// whether a run is still using it, or it is only being held for the next.
-		const owners = result.runs.filter(
-			(run) => run.projectName === group.projectName && run.root === group.root,
-		);
-		const live = owners.find((run) => result.liveSessions.has(run.sessionId));
-		const [newest] = owners.sort(newestLifecycleFirst);
+		const owner = runFor(group, result.runs, isLive);
 
 		let runInfo: LsJson["environments"][number]["run"] = null;
-		if (live) {
+		if (owner && isLive(owner)) {
 			const idle = describeIdleState(
-				readIdleState(live, proxy, connections),
+				readIdleState(owner, proxy, connections),
 				now,
 			);
 			runInfo = {
 				state: "active",
-				pid: live.pid,
-				sessionId: live.sessionId,
+				pid: owner.pid,
+				sessionId: owner.sessionId,
 				idle: idle ?? null,
 			};
-		} else if (newest) {
-			const phase = runPhase(newest, false);
+		} else if (owner) {
+			const phase = runPhase(owner, false);
 			runInfo = {
 				state: phase === "released" ? "released" : "owner-gone",
-				sessionId: newest.sessionId,
-				description: describeFinishedRun(newest, now),
+				sessionId: owner.sessionId,
+				description: describeFinishedRun(owner, now),
 			};
 		}
 

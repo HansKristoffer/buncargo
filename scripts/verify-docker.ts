@@ -58,10 +58,7 @@ async function verifyContainerReuse(): Promise<void> {
 			1,
 			"Expected exactly the disposable selected service",
 		);
-
-		const id = ids[0];
-		assert(id);
-		return id;
+		return ids[0];
 	}
 
 	const decisions: string[] = [];

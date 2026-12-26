@@ -1,54 +1,32 @@
 import { isRecord, isString } from "hanzio";
-import { object, optional } from "./json-shape";
-import {
-	BAR_SOURCE_VERSION,
-	type BarRelease,
-	type InstalledBarInfo,
-} from "./menubar";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
 import { compareVersions } from "./version";
 
 /**
- * Deciding whether the installed BuncargoBar is too old, without costing
- * `buncargo dev` anything.
- *
- * The CLI is the only updater (see `core/menubar.ts`), so this is where "is the
- * app behind?" gets answered, in two tiers:
- *
- * - **Required.** The app cannot decode the `runs.json` this CLI writes, so its
- *   menu is empty and the user has no way to know why. Updated without asking:
- *   they already opted into the app, and the alternative is a broken one.
- * - **Optional.** The app works, a newer release exists. One hint line, once
- *   per release, never a download.
- *
- * Everything network lives behind a cache file, because `dev` runs far more
- * often than GitHub's 60-requests-per-hour-per-IP allowance for anonymous
- * callers, and a rate-limited check must not become a failed one.
+ * What `buncargo dev` remembers about BuncargoBar releases. Behind a file,
+ * because `dev` runs far more often than GitHub's 60 anonymous requests per
+ * hour per IP allow.
  */
 
 const BAR_CHECK_FILENAME = "bar-check.json";
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 
-/** Normal cadence. The app being one release behind is not urgent. */
-const HINT_TTL_MS = 24 * 60 * 60 * 1000;
-/** When the app cannot read the registry at all, a day-old answer is too old. */
-const REQUIRED_TTL_MS = 60 * 60 * 1000;
+/** How long an answer about newer releases holds. */
+export const HINT_TTL_MS = 24 * 60 * 60 * 1000;
+/** How long a failed update of an app that cannot read `runs.json` is not retried. */
+export const REQUIRED_TTL_MS = 60 * 60 * 1000;
 
 export interface BarCheckCache {
 	version: number;
 	checkedAt: string;
-	latest?: BarRelease;
+	/** The newest published release. */
+	latestVersion?: string;
 	/** The version whose hint has already been printed. */
 	hintedVersion?: string;
+	/** The last check was a required update, and it failed. */
+	updateFailed?: boolean;
 }
-
-const isBarRelease = object({
-	tag: isString,
-	version: isString,
-	zipUrl: isString,
-	checksumUrl: optional(isString),
-});
 
 function parseBarCheckCache(value: unknown): BarCheckCache | undefined {
 	if (!isRecord(value)) return undefined;
@@ -58,10 +36,13 @@ function parseBarCheckCache(value: unknown): BarCheckCache | undefined {
 	return {
 		version: value.version,
 		checkedAt: value.checkedAt,
-		...(isBarRelease(value.latest) && { latest: value.latest }),
+		...(isString(value.latestVersion) && {
+			latestVersion: value.latestVersion,
+		}),
 		...(isString(value.hintedVersion) && {
 			hintedVersion: value.hintedVersion,
 		}),
+		...(value.updateFailed === true && { updateFailed: true }),
 	};
 }
 
@@ -82,66 +63,24 @@ export function writeBarCheckCache(
 	);
 }
 
-export type BarUpdateDecision =
-	/** Nothing to do, and nothing to say. */
-	| { action: "none" }
-	/** The app cannot read this CLI's registry. Update it now. */
-	| { action: "update" }
-	/** A newer release exists and the user has not been told about it yet. */
-	| { action: "hint"; version: string };
-
-export interface BarUpdateInput {
-	installed: InstalledBarInfo | undefined;
-	/** `REGISTRY_VERSION` from the run registry, the version this CLI writes. */
-	cliRegistryVersion: number;
-	/** Newest published release, when one is known. */
-	latestVersion?: string;
-	/** `hintedVersion` from the cache. */
-	hintedVersion?: string;
+/** The release to tell the user about, once per release. */
+export function releaseToHint(versions: {
+	/** The installed app's, or `undefined` for an unreadable plist. */
+	current: string | undefined;
+	latest: string | undefined;
+	hinted: string | undefined;
+}): string | undefined {
+	const { current, latest, hinted } = versions;
+	if (!current || !latest || latest === hinted) return undefined;
+	return compareVersions(latest, current) > 0 ? latest : undefined;
 }
 
-/** The whole policy, as a pure function, apart from fetching and printing. */
-export function decideBarUpdate(input: BarUpdateInput): BarUpdateDecision {
-	const { installed, cliRegistryVersion, latestVersion, hintedVersion } = input;
-
-	// Not installed is the offer's business, not the updater's.
-	if (!installed) return { action: "none" };
-
-	if (installed.registryVersion < cliRegistryVersion) {
-		return { action: "update" };
-	}
-
-	// A source build has no release version to compare, and comparing anyway
-	// would nag forever about a build that is usually ahead of every release.
-	const current = installed.version;
-	if (!current || current === BAR_SOURCE_VERSION) return { action: "none" };
-
-	if (!latestVersion) return { action: "none" };
-	if (compareVersions(latestVersion, current) <= 0) return { action: "none" };
-	// Once per release: a hint that reappears on every `dev` is noise.
-	if (hintedVersion === latestVersion) return { action: "none" };
-	return { action: "hint", version: latestVersion };
-}
-
-/**
- * Is the cached answer still good enough to skip the network?
- *
- * The required tier gets the short TTL: an app that cannot read the registry is
- * broken right now, and waiting up to a day for a cache to expire before even
- * looking for the fix is the wrong trade.
- */
 export function isCacheFresh(
-	cache: BarCheckCache | undefined,
-	options: { required: boolean; now?: number },
+	cache: Pick<BarCheckCache, "checkedAt">,
+	ttlMs: number,
+	now: number = Date.now(),
 ): boolean {
-	if (!cache) return false;
-
-	const checkedAt = Date.parse(cache.checkedAt);
-	if (Number.isNaN(checkedAt)) return false;
-
-	const age = (options.now ?? Date.now()) - checkedAt;
-
+	const age = now - Date.parse(cache.checkedAt);
 	// A clock that moved backwards makes every cache look fresh forever.
-	if (age < 0) return false;
-	return age < (options.required ? REQUIRED_TTL_MS : HINT_TTL_MS);
+	return age >= 0 && age < ttlMs;
 }

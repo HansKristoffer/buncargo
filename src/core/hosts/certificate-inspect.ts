@@ -5,24 +5,16 @@ import { getCertPath, getKeyPath } from "./paths";
 import { certificateCovers } from "./plan";
 
 /**
- * Read-only inspection of the proxy's TLS leaf certificate.
- *
- * Kept separate from `certificates.ts` and `mkcert.ts` so the root `hostsd`
- * daemon never bundles CLI-only mkcert downloading, minting, or `cert-names`
- * registry machinery.
+ * Read-only inspection of the proxy's TLS leaf certificate, kept apart from
+ * minting so the root `hostsd` bundle carries none of it.
  */
 
 /** A leaf with less than this left is reminted on the next `buncargo dev`. */
 const RENEW_BEFORE_MS = 1000 * 60 * 60 * 24 * 30;
 
 /**
- * Always on the leaf, so the proxy can bind before any route exists.
- *
- * Not only for the empty case: the daemon asks for coverage of whatever is
- * registered, which becomes exactly this when the last project stops. A leaf
- * minted for project hostnames alone would then read as a gap on every poll,
- * widening the backoff to 30s, and the next project would wait that long for
- * the rebind that picks up its certificate.
+ * Always on the leaf, so the proxy can bind before any route exists and a leaf
+ * minted for projects still covers the machine once the last one stops.
  */
 const ALWAYS_COVERED = ["localhost"];
 
@@ -33,11 +25,11 @@ export function hostnamesForCertificate(hostnames: string[]): string[] {
 /** The parts of a leaf certificate renewal depends on. */
 interface CertificateLeaf {
 	names: Set<string>;
-	/** Expiry in epoch milliseconds; `NaN` when the certificate has none. */
+	/** Expiry in epoch milliseconds. */
 	validTo: number;
 }
 
-/** The leaf in a PEM, or `undefined` when it is not one. */
+/** The leaf in a PEM, or `undefined` when its names or expiry cannot be read. */
 function parseCertificateLeaf(
 	pem: string | Buffer,
 ): CertificateLeaf | undefined {
@@ -51,7 +43,8 @@ function parseCertificateLeaf(
 				.map((part) => part.trim().replace(/^DNS:/i, ""))
 				.filter(Boolean),
 		);
-		return { names, validTo: Date.parse(cert.validTo) };
+		const validTo = Date.parse(cert.validTo);
+		return Number.isNaN(validTo) ? undefined : { names, validTo };
 	} catch {
 		return undefined;
 	}
@@ -76,15 +69,14 @@ export function certificateShortfall(
 	hostnames: string[],
 	now: number,
 ): CertificateShortfall | undefined {
-	// Wildcard-aware: a leaf carrying `*.myapp.localhost` already serves a
-	// new worktree's hostname, and treating that as a gap would remint on
-	// every fresh checkout, the churn wildcards exist to avoid.
+	// Wildcard-aware, so a new worktree's hostname under `*.myapp.localhost`
+	// forces no remint.
 	const uncovered = hostnames.filter(
 		(hostname) => !certificateCovers(leaf.names, hostname),
 	);
 	if (uncovered.length > 0) return { kind: "uncovered", hostnames: uncovered };
 
-	if (!Number.isFinite(leaf.validTo) || leaf.validTo - now < RENEW_BEFORE_MS) {
+	if (leaf.validTo - now < RENEW_BEFORE_MS) {
 		return { kind: "expiring", validTo: leaf.validTo };
 	}
 
@@ -133,13 +125,13 @@ export async function readCertificatePair(): Promise<
 
 /**
  * Which hostnames a bound certificate answers for, at a given moment, or
- * `undefined` when its names or expiry cannot be read.
+ * `undefined` when the certificate cannot be read.
  */
 export function certificateServes(
 	certPem: string,
 ): ((hostname: string, now: number) => boolean) | undefined {
 	const leaf = parseCertificateLeaf(certPem);
-	if (leaf === undefined || Number.isNaN(leaf.validTo)) return undefined;
+	if (leaf === undefined) return undefined;
 
 	return (hostname, now) =>
 		leaf.validTo > now && certificateCovers(leaf.names, hostname);
@@ -168,9 +160,8 @@ export function describeCertificateGap(
 }
 
 /**
- * Say which of the two reasons applies. An expiring certificate covers every
- * name, so reporting it as "does not cover" sends someone looking for a
- * hostname problem that is not there.
+ * Which of the two reasons applies: an expiring certificate reported as "does
+ * not cover" sends someone looking for a hostname problem that is not there.
  */
 export function describeCertificateShortfall(
 	shortfall: CertificateShortfall,
@@ -180,25 +171,16 @@ export function describeCertificateShortfall(
 		uncovered: ({ hostnames }) =>
 			`Named-hosts certificate does not cover ${hostnames.join(", ")}. Run \`buncargo hosts install\`.`,
 		expiring: ({ validTo }) => {
-			const day = Number.isFinite(validTo)
-				? new Date(validTo).toISOString().slice(0, 10)
-				: undefined;
-			const when = !day
-				? "has no readable expiry date"
-				: validTo <= now
-					? `expired on ${day}`
-					: `expires on ${day}`;
+			const day = new Date(validTo).toISOString().slice(0, 10);
+			const when = validTo <= now ? `expired on ${day}` : `expires on ${day}`;
 			return `Named-hosts certificate ${when}. The next \`buncargo dev\` renews it, or run \`buncargo hosts install\`.`;
 		},
 	});
 }
 
 /**
- * A cheap identity for the certificate on disk.
- *
- * The daemon polls this to notice a certificate the CLI reminted underneath it
- * and rebind with the new leaf, without parsing the file every second. A run
- * compares two to see whether another one reminted in between.
+ * A cheap identity for the certificate on disk: how the daemon and a run notice
+ * a remint without parsing the file.
  */
 export function certificateFingerprint(): string {
 	return [getCertPath(), getKeyPath()]

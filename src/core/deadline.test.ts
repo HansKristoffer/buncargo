@@ -1,18 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import {
-	exponentialBackoff,
-	fixedBackoff,
-	pollWith,
-	sleepWith,
-} from "./deadline";
+import { exponentialBackoff, pollWith, sleepWith } from "./deadline";
 import { CancelledError, isCancellation } from "./errors";
 import { createTestClock } from "./test-env.testing";
 
 describe("backoff policies", () => {
-	it("computes fixed and capped exponential delays", () => {
-		const fixed = fixedBackoff(50);
-		expect([fixed(0), fixed(1), fixed(5)]).toEqual([50, 50, 50]);
-
+	it("computes capped exponential delays", () => {
 		const exp = exponentialBackoff({ initialMs: 20, maxMs: 200 });
 		expect([exp(0), exp(1), exp(2), exp(3), exp(4), exp(5)]).toEqual([
 			20, 40, 80, 160, 200, 200,

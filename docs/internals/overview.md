@@ -7,10 +7,8 @@ are resolved once into a `DevEnvContext` (`src/environment/context.ts`) without 
 started back into the run entry; tunnels open only when the caller asks (`openPublicTunnels()`).
 The CLI (`src/cli/run-cli.ts`) drives the same environment and adds the terminal: prompts, the
 banner, the TUI or stream output, takeover and detach. The machine-wide watchdog and the
-`ls`/`doctor` commands sweep stacks whose run has ended. BuncargoBar reads the run registry and
-acts by spawning the run's CLI (`stop … --force`, `expo sim`, `run <task>`), the local CLI (`connect … --json`) and
-`tailscale status --json`; the exact contract is in
-[run registry and sweep](./run-registry-and-sweep.md).
+`ls`/`doctor` commands sweep stacks whose run has ended. BuncargoBar reads the run registry and acts
+only by spawning a CLI ([run registry and sweep](./run-registry-and-sweep.md)).
 
 ## What only `buncargo dev` does
 
@@ -30,16 +28,13 @@ app-only `start()` is visible to all three. The user-facing list is in `docs/ref
 
 ## Ownership
 
-- `~/.buncargo/runs.json` is the one liveness record. Claim the run before preparation, so the
-  sweep never sees a fresh stack as unowned.
-- Reconciliation and the sweep share a per-project lock and recheck live owners. One run exiting
-  must never condemn another run's services.
-- A container is cheap to recreate; a volume is the database. Nothing removes volumes without an
-  explicit, confirmed command.
-- Own child process groups from spawn through readiness and shutdown. Signals cancel preparation,
-  builds, health probes and tunnel opening; await bounded TERM/KILL cleanup before the CLI exits.
-  A cleanup failure must not mask the original failure or skip other cleanup.
-  See [process supervision](./process-supervision.md).
+- `~/.buncargo/runs.json` is the one liveness record; the run is claimed there before preparation
+  ([run registry and sweep](./run-registry-and-sweep.md)).
+- A checkout runs each worker once: `core/process/worker-ownership.ts` claims it before supervision,
+  in the CLI and the library alike.
+- Child process groups are owned from spawn through shutdown
+  ([process supervision](./process-supervision.md)). A cleanup failure must not mask the original
+  failure or skip other cleanup.
 
 ## Startup invariants
 
@@ -51,10 +46,9 @@ app-only `start()` is visible to all three. The user-facing list is in `docs/ref
   architecture test holds the CLI, loader and environment graphs to this.
 - The build bundles hanzio, with `--target bun` (`build:js`). Left external, hanzio resolves to its
   TypeScript source under Bun, and Bun transpiles again on every start any file without the
-  `// @bun` marker that target writes; together they were a quarter of the CPU a `dev` spends
-  loading code. Never add the marker to another target's output: Bun reads a marked file as ASCII,
-  and only this target escapes `✓` and `❌`. With the marker Bun also reads the shipped source maps,
-  so a stack trace names `src/` files. It rejects a map without `sourcesContent`, hence the nulls
+  `// @bun` marker that target writes. Never add the marker to another target's output: Bun reads a
+  marked file as ASCII, and only this target escapes `✓` and `❌`. With the marker Bun also reads the
+  shipped source maps and rejects one without `sourcesContent`, hence the nulls
   `scripts/fix-sourcemap-sources.ts` writes. The entries loaded inside users' apps still load under
   Node. `verify:package` checks all of it on the packed tarball.
 - Build and write one Compose artifact per start. Publish generated YAML atomically and keep its
@@ -69,25 +63,11 @@ app-only `start()` is visible to all three. The user-facing list is in `docs/ref
   artifact is what gets published, with scripts disabled. CI runs macOS and Linux on the Bun
   version `packageManager` in `package.json` pins, plus schema consumers and disposable Docker
   integration. Privileged hosts installation and Apple VM testing remain external runner checks.
-
-## Monorepo startup
-
-- `prepareStartAsync` validates the selection and resolves and probes infrastructure only for
-  selected services, before host mutations. App-only runs do not write Compose or claim containers.
-- `beforeMigrations` precedes Prisma and ordered custom migrations. Migration and seed
-  `requiredServices` scope preparation: omitted, they prepare whenever a service is selected;
-  `[]` explicitly permits app-only work. `afterPreparation` uses a second container subset after
-  preparation, with `noDeps` so completed early jobs do not rerun.
-- Workers have no endpoint. `core/process/worker-ownership.ts` atomically claims a per-checkout
-  PID and birth identity before supervision; CLI reuse/takeover and library duplicate refusal must
-  never permit duplicate consumers. An unexpected worker exit zero is a failure.
-- Jobs require `kind: "job", rerun: "always"`; exited zero satisfies completion, running does not.
-  Apple rejects jobs before mutation until it can report trustworthy exit codes. Compose
-  completion references must target jobs.
-- `core/env-input.ts` is the only dotenv input loader. It returns an isolated root-relative
-  snapshot after config evaluation. Shared generated values beat defaults; app overrides stay
-  last. `exec` uses the existing argv execution path and persisted ports, without startup or
-  probes.
+- App-only runs do not write Compose or claim containers. `afterPreparation` services start in a
+  second container subset with `noDeps`, so completed early jobs do not rerun.
+- `core/env-input.ts` is the only dotenv input loader. It returns an isolated root-relative snapshot
+  after config evaluation: shared generated values beat defaults, app overrides stay last. `exec`
+  uses the persisted ports, without startup or probes.
 
 ## Where code lives
 
@@ -114,11 +94,6 @@ All library source lives under `src/`; tests sit beside the module they test.
   import graphs tiny.
 - `engine-checks/`: opt-in `buncargo/engine-checks` subpath providing import-graph and AST checks
   over classic TypeScript (5.x/6.x), loaded lazily so `src/index.ts` never pulls in `typescript`.
-  Each `inspectImportGraph` walk uses its own TypeScript module resolution cache. The next walk
-  resolves from disk again, including imports that previously had no matching file.
-  When `no-unlisted-cast` is the only rule, `scanEngineSources` parses the selected files with
-  the project's settings and leaves dependencies, ambient types and libraries out of the program.
-  The other rules need type information and keep the full program.
 - `menubar/` (Swift), `server/` (connect relay), `example/` (configs and playground), `scripts/`
   (CI, benchmarks, package verification).
 

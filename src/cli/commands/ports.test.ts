@@ -11,7 +11,8 @@ import {
 	withOffsetClaimsLock,
 } from "../../core/offset-claims";
 import { allocatePortBlock } from "../../core/port-allocation";
-import { buildRunEntry, publishRun } from "../../core/run-registry";
+import { publishRun } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import {
 	NOT_CI,
 	useEnv,
@@ -123,12 +124,11 @@ it("exits 3 when a run used a claim after it was listed, and keeps that claim", 
 
 it("refuses to release the claims of a checkout that is running", async () => {
 	await publishRun(
-		buildRunEntry({
+		ownRunEntry({
 			sessionId: "ports-release-run",
 			projectPrefix: "lullu",
 			projectName: "lullu-playground",
 			root: stale,
-			isWorktree: false,
 		}),
 	);
 	await expect(
@@ -158,12 +158,11 @@ it("releases only the claims idle for longer than the duration, of checkouts wit
 	// holder-2 was last used ten days ago, but its finished run's database
 	// waits out the idle hold.
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId: "held",
 			projectPrefix: "holder",
 			projectName: "holder-2",
 			root: roots[2],
-			isWorktree: false,
 		}),
 		processIdentity: "v2:a run that has ended",
 		services: [{ name: "db", status: "ready" }],
@@ -218,12 +217,13 @@ it("answers status --json and ports in a checkout with no block while every bloc
 it("pins a block for a checkout that has none while every block is claimed", async () => {
 	const { cli } = unallocatedCheckout();
 
-	const pin = await cli("ports", "pin", "9100");
+	// Block 0: one past the range lies among the ports the OS hands out.
+	const pin = await cli("ports", "pin", "0");
 
 	expect(pin.exitCode).toBe(0);
 	const pinned = await cli("status", "--json");
 	expect(JSON.parse(pinned.stdout)).toMatchObject({
-		portOffset: 9100,
+		portOffset: 0,
 		portOffsetProvenance: "claim",
 	});
 });

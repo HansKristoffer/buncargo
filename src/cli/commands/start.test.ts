@@ -2,16 +2,13 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	buildRunEntry,
 	describeRun,
 	findRunsByRoot,
 	patchRun,
 	publishRun,
 } from "../../core/run-registry";
-import { runApp } from "../../core/run-registry.testing";
-import { interpolateCliName } from "../../core/runtime-flags";
+import { ownRunEntry, runApp } from "../../core/run-registry.testing";
 import { useTempDirs, useTempHome } from "../../core/test-env.testing";
-import { agentsGuide } from "../agents-guide";
 import { runCli, spawnCli } from "../cli.testing";
 import type { DetachedResultJson, StartJson } from "../json-documents";
 import { checkProfileCompatibility } from "../profile-compat";
@@ -61,39 +58,22 @@ describe("checkProfileCompatibility", () => {
 			diffFields: ["egressGuard"],
 		});
 	});
-});
 
-describe("BUNCARGO_CLI_NAME interpolation", () => {
-	it("interpolates wrapper CLI name in help, help agents, subcommand help, and error footers without touching URLs or paths", () => {
-		const env = { BUNCARGO_CLI_NAME: "kanpla-buncargo" };
-		expect(
-			interpolateCliName(
-				"Run `bunx buncargo dev --down` or `buncargo secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)",
-				env,
-			),
-		).toBe(
-			"Run `kanpla-buncargo dev --down` or `kanpla-buncargo secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)",
-		);
-
-		const prev = process.env.BUNCARGO_CLI_NAME;
-		process.env.BUNCARGO_CLI_NAME = "kanpla-buncargo";
-		try {
-			const guide = agentsGuide();
-			expect(guide).toContain("kanpla-buncargo dev --detach");
-			expect(guide).not.toContain("bunx buncargo");
-			expect(guide).toContain("https://github.com/HansKristoffer/buncargo");
-		} finally {
-			if (prev === undefined) delete process.env.BUNCARGO_CLI_NAME;
-			else process.env.BUNCARGO_CLI_NAME = prev;
-		}
-
-		const dir = tempDir("buncargo-cliname-");
-		const help = runCli(dir, ["dev", "--help"], {
-			env: { BUNCARGO_CLI_NAME: "kanpla-buncargo", NO_COLOR: "1" },
+	it("rejects closures of one factory with different options, and shares one", () => {
+		const env = (host: string) => () => ({ API_HOST: host });
+		const shared = env("a");
+		const profiles = {
+			a: { env: shared },
+			same: { env: shared },
+			b: { env: env("b") },
+		};
+		expect(checkProfileCompatibility(profiles, "a", "same")).toEqual({
+			compatible: true,
 		});
-		expect(help.exitCode).toBe(0);
-		expect(help.stdout).toContain("Usage: kanpla-buncargo dev");
-		expect(help.stdout).toContain("kanpla-buncargo logs");
+		expect(checkProfileCompatibility(profiles, "a", "b")).toEqual({
+			compatible: false,
+			diffFields: ["env"],
+		});
 	});
 });
 
@@ -120,13 +100,12 @@ describe("dev --detach split-brain prevention and `buncargo start`", () => {
 			};`,
 		);
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: "live-s1",
 				projectPrefix: "starttest",
 				projectName: "starttest",
 				profile: "minimal",
 				root,
-				isWorktree: false,
 			}),
 			apps: [
 				{
@@ -168,6 +147,21 @@ describe("dev --detach split-brain prevention and `buncargo start`", () => {
 		const startDoc = JSON.parse(startRes.stdout) as StartJson;
 		expect(startDoc.exitCode).toBe(START_EXIT.conflict);
 		expect(startDoc.failures?.[0]?.cause).toContain("profile config differs");
+	});
+
+	it("asks for --run when several runs could take the apps", async () => {
+		const [run] = await findRunsByRoot(root);
+		await publishRun({ ...run, sessionId: "live-s2" });
+
+		const result = runCli(root, ["start", "--profile=minimal", "--json"]);
+		expect(result.exitCode).toBe(START_EXIT.failed);
+		expect(JSON.parse(result.stdout)).toMatchObject({
+			mode: "live",
+			pid: null,
+			profile: "minimal",
+			apps: [],
+			failures: [{ cause: expect.stringContaining("pass --run=<session>") }],
+		});
 	});
 
 	it("waits for a requested app that the live supervisor is already starting", async () => {

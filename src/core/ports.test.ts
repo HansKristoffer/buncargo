@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveApps, resolveServices } from "../config/resolve";
 import { service } from "../docker-compose/services";
-import { applyHostPlanToUrls } from "./hosts/plan";
 import {
 	appDialAuthority,
 	appNetworkAuthority,
@@ -175,42 +174,6 @@ describe("computeUrls", () => {
 
 		expect(result.customservice).toBe("http://localhost:9999");
 	});
-
-	it("leaves named-host rewriting to applyHostPlanToUrls", () => {
-		const services = resolveServices({
-			postgres: { port: 5432 },
-			mailpit: { port: 8025 },
-		});
-		const apps = resolveApps({
-			api: { port: 3000, devCommand: "bun run dev" },
-		});
-		const ports = { postgres: 5432, mailpit: 8025, api: 3000 };
-
-		const result = computeUrls(services, apps, ports, localIp);
-		expect(result.api).toBe("http://localhost:3000");
-
-		applyHostPlanToUrls(result, [
-			{
-				kind: "app",
-				name: "api",
-				hostname: "api.serpier.localhost",
-				baseHostname: "api.serpier.localhost",
-				targetPort: 3000,
-			},
-			{
-				kind: "service",
-				name: "mailpit",
-				hostname: "mailpit.serpier.localhost",
-				baseHostname: "mailpit.serpier.localhost",
-				targetPort: 8025,
-			},
-		]);
-
-		expect(result.api).toBe("https://api.serpier.localhost");
-		expect(result.mailpit).toBe("https://mailpit.serpier.localhost");
-		expect(result.apiLocal).toBe("http://192.168.1.100:3000");
-		expect(result.postgres).toMatch(/^postgresql:\/\//);
-	});
 });
 
 describe("computeLoopbackUrls", () => {
@@ -223,42 +186,12 @@ describe("computeLoopbackUrls", () => {
 	});
 	const ports = { postgres: 5432, mailpit: 8025, api: 3000 };
 
-	it("addresses every service and app through localhost", () => {
-		const result = computeLoopbackUrls(services, apps, ports);
-
-		expect(result.api).toBe("http://localhost:3000");
-		expect(result.mailpit).toBe("http://localhost:8025");
-		expect(result.postgres).toBe(
-			"postgresql://postgres:postgres@localhost:5432/postgres",
-		);
-	});
-
-	// The LAN IP is a different address for a different purpose (mobile
-	// devices), so folding it in here would conflate the two.
-	it("omits the <app>Local LAN aliases", () => {
-		expect(computeLoopbackUrls(services, apps, ports)).not.toHaveProperty(
-			"apiLocal",
-		);
-	});
-
-	// The whole point: `applyHostPlanToUrls` rewrites the main map in place, and
-	// consumers that do not trust the local CA need what it overwrote.
-	it("survives a named-host rewrite of the main URL map", () => {
-		const urls = computeUrls(services, apps, ports, "192.168.1.100");
-		const loopback = computeLoopbackUrls(services, apps, ports);
-
-		applyHostPlanToUrls(urls, [
-			{
-				kind: "app",
-				name: "api",
-				hostname: "api.serpier.localhost",
-				baseHostname: "api.serpier.localhost",
-				targetPort: 3000,
-			},
-		]);
-
-		expect(urls.api).toBe("https://api.serpier.localhost");
-		expect(loopback.api).toBe("http://localhost:3000");
+	it("addresses every service and app through localhost, without the <app>Local aliases", () => {
+		expect(computeLoopbackUrls(services, apps, ports)).toEqual({
+			postgres: "postgresql://postgres:postgres@localhost:5432/postgres",
+			mailpit: "http://localhost:8025",
+			api: "http://localhost:3000",
+		});
 	});
 });
 
@@ -300,17 +233,20 @@ describe("getWorktreeProjectSuffix", () => {
 });
 
 describe("computeDevIdentity", () => {
-	it("includes worktree suffix in project name by default", () => {
+	it.each([
+		[undefined, "feature-a"],
+		["test", "test-feature-a"],
+	])("puts suffix %s before the worktree's: %s", (suffix, projectSuffix) => {
 		const root = worktreeCheckout("Feature_A");
 
-		const identity = computeDevIdentity({ projectPrefix: "myapp", root });
-
-		expect(identity.worktree).toBe(true);
-		expect(identity.worktreeSuffix).toBe("feature-a");
-		expect(identity.projectSuffix).toBe("feature-a");
-		expect(identity.projectName).toBe(
-			getProjectName("myapp", "feature-a", root),
-		);
+		expect(
+			computeDevIdentity({ projectPrefix: "myapp", root, suffix }),
+		).toMatchObject({
+			worktree: true,
+			worktreeSuffix: "feature-a",
+			projectSuffix,
+			projectName: getProjectName("myapp", projectSuffix, root),
+		});
 	});
 
 	it("does not repeat a worktree name its directory already carries", () => {
@@ -341,21 +277,6 @@ describe("computeDevIdentity", () => {
 		expect(identity.worktreeSuffix).toBeNull();
 		expect(identity.projectSuffix).toBeUndefined();
 		expect(identity.projectName).toBe(getProjectName("myapp", undefined, root));
-	});
-
-	it("composes explicit suffix with worktree suffix in stable order", () => {
-		const root = worktreeCheckout("Feature_A");
-
-		const identity = computeDevIdentity({
-			projectPrefix: "myapp",
-			root,
-			suffix: "test",
-		});
-
-		expect(identity.projectSuffix).toBe("test-feature-a");
-		expect(identity.projectName).toBe(
-			getProjectName("myapp", "test-feature-a", root),
-		);
 	});
 });
 

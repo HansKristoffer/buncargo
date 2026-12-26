@@ -60,8 +60,7 @@ function formatSince(acquiredAt: string): string | undefined {
 
 /**
  * Who holds a lease and where, as the lines under a refusal, a skip or the
- * takeover prompt: the checkout path is what lets someone find the other
- * terminal, which the project name alone does not when every worktree has it.
+ * takeover prompt. With the checkout path: every worktree has the project name.
  */
 export function describeLeaseRefusal({ holder }: SkippedLeaseApp): string[] {
 	const since = formatSince(holder.acquiredAt);
@@ -81,7 +80,7 @@ export function endLeaseHolderHint(
 	skip: SkippedLeaseApp,
 	options: { or?: boolean } = {},
 ): string {
-	return `${options.or ? "Or end" : "End"} that run first: Ctrl-C in its terminal, or buncargo stop --all --root ${skip.holder.root}`;
+	return `${options.or ? "Or end" : "End"} that run first: Ctrl-C in its terminal, or buncargo stop --root ${skip.holder.root}`;
 }
 
 /** How to get the lease without guessing: the flag, or ending the other run. */

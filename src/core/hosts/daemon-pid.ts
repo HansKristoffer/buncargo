@@ -8,13 +8,7 @@ import {
 import { chownToInvokingUser, getStateDir } from "../state-paths";
 import { getPidfilePath } from "./paths";
 
-/**
- * Which process is running the `:443` proxy.
- *
- * Shared by the daemon and the CLI commands that look for it, so it sits below
- * both: the daemon must not import the CLI-side client, which reaches into the
- * container runtimes to name a port squatter.
- */
+/** Which process is running the `:443` proxy, for the daemon and the CLI. */
 
 export function readDaemonPid(): number | undefined {
 	const path = getPidfilePath();
@@ -30,12 +24,7 @@ export function writeDaemonPid(pid: number): void {
 	chownToInvokingUser(path);
 }
 
-/**
- * Forget the running daemon as it exits, when that daemon is this process.
- *
- * Every exit, not just a signal, so the pidfile never names a dead pid. A
- * daemon that started since owns the file.
- */
+/** Forget this daemon as it exits; one that started since owns the file. */
 export function releaseDaemonPid(pid: number): void {
 	if (readDaemonPid() !== pid) return;
 	rmSync(getPidfilePath(), { force: true });

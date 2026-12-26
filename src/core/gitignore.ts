@@ -34,7 +34,7 @@ export function gitignoreCovers(root: string, path: string): boolean {
 export function isGitIgnored(
 	root: string,
 	path: string,
-	options: { directory?: boolean } = {},
+	options: { directory: boolean },
 ): boolean {
 	const asked = options.directory && !path.endsWith("/") ? `${path}/` : path;
 	// Once per doctor run: each profile that changes an integration asks again.

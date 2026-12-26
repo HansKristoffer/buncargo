@@ -35,21 +35,18 @@ import { SharedRequestCache } from "./shared-request";
  */
 
 /**
- * `infisical user get token` once it holds the lock: a local read and one
- * `checkAuth` round trip, well under a second. Bounds a CLI waiting silently
- * on a login nobody will finish; a login prompt it prints ends it at once.
+ * One CLI run, once it holds the lock: normally well under a second. Bounds a
+ * CLI waiting silently on a login nobody will finish.
  */
 const CLI_TIMEOUT_MS = 2_000;
 /**
- * Every worktree on the machine queues on one lock, so allow a real queue:
- * all of the load's ceiling but the CLI run, so a long queue ends in the
- * lock's own error, which names it, rather than a generic "did not answer".
+ * Every worktree queues on one lock. The wait ends before the load's ceiling,
+ * so a long queue ends in the lock's own error, not a generic "did not answer".
  */
 const LOCK_TIMEOUT_MS = LOAD_TIMEOUT_MS - CLI_TIMEOUT_MS;
 /**
- * How long a site found unreachable stays so. A start asks for the session
- * more than once (the session check, then the fetches); offline, each ask
- * would wait out the CLI and the probe again.
+ * How long a site found unreachable stays so: a start asks for the session more
+ * than once, and offline each ask would wait out the CLI and the probe again.
  */
 const UNREACHABLE_FOR_MS = 30_000;
 
@@ -62,11 +59,8 @@ export type MachineCredentials = NonNullable<
  * `~/.infisical/universal-auth.json` (`INFISICAL_UNIVERSAL_AUTH_FILE` overrides
  * it), which agentgate keeps on every machine. Only used for its own instance.
  */
-function identityFile(
-	env: NodeJS.ProcessEnv,
-	siteUrl: string,
-): MachineCredentials | undefined {
-	const file = infisicalUniversalAuthFile(env, resolveUserHome(env));
+function identityFile(siteUrl: string): MachineCredentials | undefined {
+	const file = infisicalUniversalAuthFile(process.env, resolveUserHome());
 	if (!file) return undefined;
 	let identity: {
 		clientId?: unknown;
@@ -103,10 +97,9 @@ function identityFile(
 
 /** The identity `siteUrl` is reached with, or undefined for the user's CLI session. */
 export function machineCredentials(
-	env: NodeJS.ProcessEnv,
 	siteUrl: string,
 ): MachineCredentials | undefined {
-	return infisicalMachineCredentials(env) ?? identityFile(env, siteUrl);
+	return infisicalMachineCredentials() ?? identityFile(siteUrl);
 }
 
 /**
@@ -132,8 +125,6 @@ const unreachableUntil = new Map<string, number>();
  * without repeating the 401 storm.
  */
 const rejectedTokens = new Map<string, SecretsError>();
-/** Single-flight 401 refreshes, ref-counted so cancelling all waiters aborts and drains the CLI. */
-const inFlightRefreshes = new SharedRequestCache<string>();
 
 const rejectedTokenKey = (siteUrl: string, token: string) =>
 	`${siteUrl}|${sha256Hex(token)}`;
@@ -159,19 +150,14 @@ export function clearAuthCache(): void {
 	loginOrgListings.clear();
 	unreachableUntil.clear();
 	rejectedTokens.clear();
-	inFlightRefreshes.clear();
 	owningOrganizations.clear();
 }
 
 /**
- * Run `use` with a token for the scope: the identity's, else the CLI
- * session's, scoped to the scope's organization. Tokens are cached for the
- * process, so a long run's later scopes would keep sending one Infisical
- * stopped accepting (expired, or a logout elsewhere): on its 401 the token is
- * refreshed once across concurrent callers, skipping the retry when the
- * re-fetched token equals the refused one and negative-caching rejected tokens
- * for the rest of the run. A token exchanged for an organization expires on its
- * own, under a session that still holds: that one is exchanged again.
+ * Run `use` with a token for the scope: the identity's, else the CLI session's,
+ * scoped to the scope's organization. A 401 refreshes the cached token once. A
+ * token exchanged for an organization expires on its own, under a session that
+ * still holds: that one is exchanged again.
  */
 export async function withScopeToken<T>(
 	scope: InfisicalScope,
@@ -222,24 +208,13 @@ export async function withScopeToken<T>(
 		refusal = error;
 	}
 
-	// Single-flight refresh across concurrent callers holding the same refused token.
-	const tokens = credentials ? machineTokens : sessionTokens;
-	const key = credentials
-		? machineKey(scope, credentials)
-		: cliSessionKey(scope.siteUrl);
-	const refreshKey = `${key}|${sha256Hex(first)}`;
-	const second = await inFlightRefreshes.get(
-		refreshKey,
-		(sharedSignal) => {
-			tokens.forget(key, first);
-			return token(timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal));
-		},
-		signal,
-	);
+	// Another caller may have refreshed it already and got the same one back.
+	throwIfRejected(scope.siteUrl, first);
+	if (credentials) machineTokens.forget(machineKey(scope, credentials), first);
+	else sessionTokens.forget(scope.siteUrl, first);
+	const second = await token(signal);
 	if (second !== first || exchangeRefused) {
 		throwIfRejected(scope.siteUrl, second);
-		// An unchanged session was not what was refused: the next 401 asks again.
-		inFlightRefreshes.forget(refreshKey, first);
 		try {
 			return await attempt(second);
 		} catch (error) {
@@ -280,7 +255,7 @@ async function loginOrganizations(
 ): Promise<LoginOrganization[]> {
 	return loginOrgListings.get(
 		`${scope.siteUrl}|${token}`,
-		async (sharedSignal) => {
+		async (loadSignal) => {
 			const data = (await request(
 				scope,
 				"list organizations",
@@ -288,7 +263,7 @@ async function loginOrganizations(
 				{
 					method: "GET",
 					headers: { authorization: `Bearer ${token}` },
-					signal: timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal),
+					signal: loadSignal,
 				},
 			)) as { organizations?: { id?: unknown; name?: unknown }[] };
 			return (data?.organizations ?? []).flatMap(({ id, name }) =>
@@ -322,8 +297,7 @@ async function useInOwningOrganization<T>(
 	const others = organizations.filter(({ id }) => id !== current);
 	if (others.length === 0) throw refusal;
 
-	const needMfa: string[] = [];
-	const wontExchange: string[] = [];
+	const blocked: string[] = [];
 	for (const organization of others) {
 		let token: string;
 		try {
@@ -333,9 +307,9 @@ async function useInOwningOrganization<T>(
 				signal,
 			);
 		} catch (error) {
-			if (error instanceof MfaRequiredError) needMfa.push(organization.name);
-			else if (refusesExchange(error)) wontExchange.push(organization.name);
-			else throw error;
+			if (!(error instanceof MfaRequiredError) && !refusesExchange(error))
+				throw error;
+			blocked.push(organization.name);
 			continue;
 		}
 
@@ -352,7 +326,6 @@ async function useInOwningOrganization<T>(
 	const names = others.map(({ name }) => name).join(", ");
 	const message = `${refusal.message} The login's other organizations (${names}) could not read it either.`;
 	const login = infisicalLoginCommand(scope.siteUrl);
-	const blocked = [...needMfa, ...wontExchange];
 	const fix =
 		blocked.length > 0
 			? `${login} and pick ${blocked.join(" or ")}, which would not take this session (MFA, SSO or a policy), or set secrets.organizationId to the organization that owns project ${scope.projectId}.`
@@ -383,7 +356,7 @@ function machineToken(
 ): Promise<string> {
 	return machineTokens.get(
 		machineKey(scope, credentials),
-		async (sharedSignal) =>
+		async (loadSignal) =>
 			tokenFrom(
 				await request(
 					scope,
@@ -392,7 +365,7 @@ function machineToken(
 					{
 						method: "POST",
 						body: JSON.stringify(credentials),
-						signal: timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal),
+						signal: loadSignal,
 					},
 				),
 				"accessToken",
@@ -404,10 +377,6 @@ function machineToken(
 
 // ─── CLI session ─────────────────────────────────────────────────────────────
 
-const cliBinary = () => infisicalPathOverride() ?? "infisical";
-
-const cliSessionKey = (siteUrl: string) => `${siteUrl}|${cliBinary()}`;
-
 /** `infisical user get token`, under the machine-wide CLI lock. */
 function cliSessionToken(
 	siteUrl: string,
@@ -416,15 +385,9 @@ function cliSessionToken(
 	const until = unreachableUntil.get(siteUrl);
 	if (until !== undefined && Date.now() < until)
 		return Promise.reject(unreachableError(siteUrl));
-	const binary = cliBinary();
 	return sessionTokens.get(
-		cliSessionKey(siteUrl),
-		(sharedSignal) =>
-			readCliSessionToken(
-				siteUrl,
-				binary,
-				timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal),
-			),
+		siteUrl,
+		(loadSignal) => readCliSessionToken(siteUrl, loadSignal),
 		signal,
 	);
 }
@@ -457,13 +420,12 @@ async function reachable(siteUrl: string): Promise<boolean> {
 
 async function readCliSessionToken(
 	siteUrl: string,
-	binary: string,
 	signal: AbortSignal,
 ): Promise<string> {
 	try {
 		return await withFileLock(
 			stateFilePath("infisical-cli"),
-			() => runCliSessionToken(siteUrl, binary, signal),
+			() => runCliSessionToken(siteUrl, signal),
 			{ timeoutMs: LOCK_TIMEOUT_MS, signal },
 		);
 	} catch (error) {
@@ -477,17 +439,12 @@ async function readCliSessionToken(
 }
 
 /**
- * One `infisical user get token`, which can never become an interactive login.
- *
- * With an expired session the CLI starts its login flow ("triggering login
- * flow", a browser callback or an email prompt) and waits for a person
- * forever. Its stdin is closed, its output is watched for that flow and the
- * whole run is bounded, so each of those ends in an {@link InfisicalLoginError}
- * within seconds. The output is only matched, never kept or echoed.
+ * One `infisical user get token`, which must never become an interactive login:
+ * with an expired session the CLI starts one and waits for a person forever.
+ * The output is only matched, never echoed: it can hold secrets.
  */
 async function runCliSessionToken(
 	siteUrl: string,
-	binary: string,
 	signal: AbortSignal,
 ): Promise<string> {
 	recordStartupMetric("subprocesses");
@@ -502,7 +459,7 @@ async function runCliSessionToken(
 	try {
 		child = Bun.spawn(
 			[
-				binary,
+				infisicalPathOverride() ?? "infisical",
 				"user",
 				"get",
 				"token",
@@ -534,12 +491,9 @@ async function runCliSessionToken(
 	let loginFlow = false;
 	const watch = async (stream: ReadableStream<Uint8Array>) => {
 		const decoder = new TextDecoder();
-		const reader = stream.getReader();
 		let text = "";
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			text += decoder.decode(value, { stream: true });
+		for await (const chunk of stream) {
+			text += decoder.decode(chunk, { stream: true });
 			if (!loginFlow && startsLoginFlow(text)) {
 				loginFlow = true;
 				// Nothing of its own to clean up: it was waiting for a person.
@@ -602,7 +556,6 @@ function startsLoginFlow(output: string): boolean {
 export function sessionOrganization(token: string): string | undefined {
 	try {
 		const payload = token.split(".")[1];
-		if (!payload) return undefined;
 		const claims = JSON.parse(Buffer.from(payload, "base64url").toString()) as {
 			organizationId?: unknown;
 			subOrganizationId?: unknown;
@@ -636,7 +589,7 @@ async function scopedSessionToken(
 	const organizationId = scope.organizationId;
 	return scopedSessionTokens.get(
 		`${scope.siteUrl}|${organizationId}|${token}`,
-		async (sharedSignal) => {
+		async (loadSignal) => {
 			const data = (await request(
 				scope,
 				"select-organization",
@@ -645,7 +598,7 @@ async function scopedSessionToken(
 					method: "POST",
 					headers: { authorization: `Bearer ${token}` },
 					body: JSON.stringify({ organizationId }),
-					signal: timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal),
+					signal: loadSignal,
 				},
 			)) as { isMfaEnabled?: unknown };
 			if (data?.isMfaEnabled) {
@@ -669,9 +622,9 @@ async function scopedSessionToken(
 // ─── Session checks ──────────────────────────────────────────────────────────
 
 /** Whether `siteUrl` is reached with the user's CLI session, not an identity. */
-function signsInWithCli(env: NodeJS.ProcessEnv, siteUrl: string): boolean {
+function signsInWithCli(siteUrl: string): boolean {
 	try {
-		return !machineCredentials(env, siteUrl);
+		return !machineCredentials(siteUrl);
 	} catch {
 		// A broken identity file is the fetch's to report.
 		return false;
@@ -680,44 +633,33 @@ function signsInWithCli(env: NodeJS.ProcessEnv, siteUrl: string): boolean {
 
 /**
  * Whether `error` stops a run rather than warning: a missing or expired CLI
- * session, unless the shell exports its own token for apps' loaders. Applies
- * in headless/non-TTY shells and CI too, so expired auth fails fast with
- * `INFISICAL_AUTH_EXPIRED` instead of letting apps spawn a hanging browser
- * login.
+ * session, unless the shell exports its own token for apps' loaders. In CI too:
+ * apps would otherwise each spawn a browser login that hangs.
  */
-export function stopsTheRun(
-	error: unknown,
-	env: NodeJS.ProcessEnv = process.env,
-): error is InfisicalLoginError {
-	return error instanceof InfisicalLoginError && !infisicalExportedToken(env);
+export function stopsTheRun(error: unknown): error is InfisicalLoginError {
+	return error instanceof InfisicalLoginError && !infisicalExportedToken();
 }
 
 /**
- * Resolve once every site the scopes sign in to through the CLI has a
- * session, or throw the {@link InfisicalLoginError} of one that has none.
- *
- * The token is the one those scopes' fetches use, cached per site, so a run
- * that awaits this before its first container pays no extra CLI process.
- * Other failures (no CLI, a queue on its lock, an unreachable site), and a
- * missing session that does not {@link stopsTheRun}, are left to the fetches,
- * which warn about them.
+ * Resolve once every site the scopes sign in to through the CLI has a session,
+ * or throw the {@link InfisicalLoginError} of one that has none. Any other
+ * failure is left to the fetches, which share the token and warn.
  */
 export async function ensureSecretsSession(
 	scopes: Iterable<InfisicalScope>,
-	options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {},
+	options: { signal?: AbortSignal } = {},
 ): Promise<void> {
-	const env = options.env ?? process.env;
 	const named = new Set(Array.from(scopes, (scope) => scope.siteUrl));
-	const sites = [...named].filter((siteUrl) => signsInWithCli(env, siteUrl));
+	const sites = [...named].filter(signsInWithCli);
 	if (sites.length === 0) return;
 
-	const wait = anySignal(options.signal, AbortSignal.timeout(LOAD_TIMEOUT_MS));
+	const wait = timeoutSignal(LOAD_TIMEOUT_MS, options.signal);
 	await Promise.all(
 		sites.map(async (siteUrl) => {
 			try {
 				await cliSessionToken(siteUrl, wait);
 			} catch (error) {
-				if (stopsTheRun(error, env)) throw error;
+				if (stopsTheRun(error)) throw error;
 				options.signal?.throwIfAborted();
 			}
 		}),

@@ -171,14 +171,10 @@ describe("app.overlay config validation and route registration", () => {
 
 		const loaded = await loadHostRoutes({ strict: true });
 		expect(loaded).toHaveLength(1);
-		const first = loaded[0];
-		expect(first?.kind).toBe("app");
-		if (first?.kind === "app") {
-			expect(first.overlay).toEqual({
-				paths: ["/login"],
-				script: join(dir, "dev/overlay.js"),
-			});
-		}
+		expect(loaded[0]).toMatchObject({
+			kind: "app",
+			overlay: { paths: ["/login"], script: join(dir, "dev/overlay.js") },
+		});
 
 		let capturedLookup: ProxyRouteLookup | undefined;
 		const reloader = createHostsReloader({

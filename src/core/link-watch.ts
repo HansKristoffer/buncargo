@@ -74,7 +74,7 @@ export function watchLinks(options: WatchLinksOptions): void {
 			mkdirSync(dir, { recursive: true });
 			const watcher = watch(dir, { persistent: false }, (_event, filename) => {
 				if (signal.aborted) return;
-				if (filename && String(filename) !== targetFile) return;
+				if (filename && filename !== targetFile) return;
 				fire();
 			});
 			watcher.on("error", (error) => {

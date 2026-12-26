@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempDirs, withEnv } from "../../../core/test-env.testing";
+import { git, useTempDirs, withEnv } from "../../../core/test-env.testing";
 import { docPathsConfig, findDocProblems, formatDocProblem } from "./docs";
 
 const tempDir = useTempDirs();
@@ -70,7 +70,7 @@ describe("docs check", () => {
 			"docs/guide.ts": "",
 			".gitignore": "docs/output/\n",
 		});
-		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		git(root, "init", "-q");
 		const exempt = [
 			{ file: "readme.md", path: "docs/example.ts", reason: "worked example" },
 		];
@@ -92,7 +92,7 @@ describe("docs check", () => {
 			"docs/api.md": "`docs/test.ts` `docs/lost.ts:2` `docs/out/`",
 			"docs/.gitignore": "out/\n*.ts\n!lost.ts\n",
 		});
-		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		git(root, "init", "-q");
 		const trace = join(root, "git-trace");
 
 		const problems = withEnv({ GIT_TRACE2_EVENT: trace }, () =>
@@ -120,7 +120,7 @@ describe("docs check", () => {
 			].join("\n"),
 			".gitignore": "docs/out/\n*.generated.ts\n",
 		});
-		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		git(root, "init", "-q");
 		symlinkSync(".", join(root, "docs/link"));
 		symlinkSync(".", join(root, "docs/alias"));
 		const trace = join(root, "git-trace");
@@ -146,24 +146,10 @@ describe("docs check", () => {
 			].join("\n"),
 			".gitignore": "*.ts\n!lost.ts\n",
 		});
-		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
-		const oid = Bun.spawnSync(["git", "hash-object", "readme.md"], {
-			cwd: root,
-		})
-			.stdout.toString()
-			.trim();
-		expect(
-			Bun.spawnSync(
-				[
-					"git",
-					"update-index",
-					"--add",
-					"--cacheinfo",
-					`160000,${oid},docs/sub`,
-				],
-				{ cwd: root },
-			).success,
-		).toBe(true);
+		git(root, "init", "-q");
+		const oid = git(root, "hash-object", "readme.md").trim();
+		const submodule = `160000,${oid},docs/sub`;
+		git(root, "update-index", "--add", "--cacheinfo", submodule);
 		symlinkSync(".", join(root, "docs/link"));
 		const trace = join(root, "git-trace");
 
@@ -186,7 +172,7 @@ describe("docs check", () => {
 				"`docs/link/a` `docs/out/` `docs/link/b` `-src/../-src/ok.ts`",
 			".gitignore": "docs/out/\n*.ts\n",
 		});
-		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		git(root, "init", "-q");
 		mkdirSync(join(root, "-src"));
 		symlinkSync(".", join(root, "docs/link"));
 

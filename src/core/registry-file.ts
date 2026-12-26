@@ -21,20 +21,10 @@ import type { TaggedError } from "./errors";
 import type { Guard } from "./json-shape";
 
 /**
- * Reading and writing buncargo's persisted state files (`routes.json`,
- * `hosts-service.json`, `offsets.json`), and the atomic file writer every
- * other replaced-in-place file shares.
- *
- * Every read goes through a validator, so a hand-edited or half-written file
- * degrades to "no state" instead of surfacing as a nonsense value later. Every
- * write creates the parent directory, and list registries delete the file once
- * their last entry is gone rather than leaving an empty shell behind.
- *
- * Writes land through a temp file and a rename, which is atomic within a
- * directory. These files have concurrent readers (the hosts daemon re-reads
- * `routes.json` every second), and a plain `writeFile` truncates first, so a
- * reader could otherwise catch the file empty and conclude there is no state.
- * Serializing writers is a separate concern; see `withFileLock`.
+ * buncargo's persisted state files, and the atomic writer every other
+ * replaced-in-place file shares. Writes land through a temp file and a rename
+ * because these files have concurrent readers, which a truncating write would
+ * show an empty file. Serializing writers is `withFileLock`'s.
  */
 
 function tempPathFor(path: string): string {
@@ -52,14 +42,10 @@ export type JsonValidator<T> = (value: unknown) => T | undefined;
 type JsonCheck<T> = Guard<T> | JsonValidator<T>;
 
 function parse<T>(raw: string, check: JsonCheck<T>): T | undefined {
-	try {
-		const value: unknown = JSON.parse(raw);
-		const result = check(value);
-		if (typeof result !== "boolean") return result;
-		return result ? (value as T) : undefined;
-	} catch {
-		return undefined;
-	}
+	const value: unknown = JSON.parse(raw);
+	const result = check(value);
+	if (typeof result !== "boolean") return result;
+	return result ? (value as T) : undefined;
 }
 
 /** The file through `check`, or undefined when it is missing or does not pass. */
@@ -121,16 +107,10 @@ export function writeFileAtomicSync(
 	data: string | Uint8Array,
 	options: WriteFileOptions = {},
 ): void {
-	mkdirSync(dirname(path), {
-		recursive: true,
-		...(options.dirMode !== undefined ? { mode: options.dirMode } : {}),
-	});
+	mkdirSync(dirname(path), { recursive: true, mode: options.dirMode });
 	const temp = tempPathFor(path);
 	try {
-		writeFileSync(temp, data, {
-			...(options.mode !== undefined ? { mode: options.mode } : {}),
-			flag: "wx",
-		});
+		writeFileSync(temp, data, { mode: options.mode, flag: "wx" });
 		// The umask narrows the mode `writeFileSync` creates with.
 		if (options.mode !== undefined) chmodSync(temp, options.mode);
 		renameSync(temp, path);
@@ -144,28 +124,38 @@ export function writeFileAtomicSync(
 export function writeJsonDocumentSync(
 	path: string,
 	document: unknown,
-	options: { afterWrite?: (path: string) => void; mode?: number } = {},
+	options: Pick<WriteFileOptions, "afterWrite"> = {},
 ): void {
 	writeFileAtomicSync(path, serialize(document), {
 		afterWrite: options.afterWrite,
-		mode: options.mode ?? 0o600,
+		mode: 0o600,
 	});
 }
 
 export async function writeJsonDocument(
 	path: string,
 	document: unknown,
-	options: { afterWrite?: (path: string) => void; mode?: number } = {},
+	options: Pick<WriteFileOptions, "afterWrite"> = {},
 ): Promise<void> {
 	await writeFileAtomic(path, serialize(document), {
 		afterWrite: options.afterWrite,
-		mode: options.mode ?? 0o600,
+		mode: 0o600,
 	});
 }
 
 /** Whether a filesystem call failed because the file does not exist. */
 export function isMissingFile(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+/** A file's text, or undefined when there is no such file. */
+export async function readIfPresent(path: string): Promise<string | undefined> {
+	try {
+		return await readFile(path, "utf-8");
+	} catch (error) {
+		if (isMissingFile(error)) return undefined;
+		throw error;
+	}
 }
 
 /** The file's permission bits, or undefined when it does not exist. */
@@ -244,15 +234,9 @@ export function readJsonDocumentStrictSync<T>(
 	throw new StateFileUnreadableError(path, options.invalid);
 }
 
-/**
- * A state file that exists but could not be turned into state.
- *
- * Worth its own type because a missing file means the opposite to a reader:
- * collapsed, a registry full of routes the hosts daemon could not read would
- * serve as no routes at all.
- */
+/** A state file that exists but could not be read: never the same as one with no state. */
 export class StateFileUnreadableError extends Error implements TaggedError {
-	readonly _tag: string = "StateFileUnreadable";
+	readonly _tag = "StateFileUnreadable";
 	readonly path: string;
 
 	constructor(path: string, reason: string) {
@@ -263,8 +247,6 @@ export class StateFileUnreadableError extends Error implements TaggedError {
 }
 
 export class StateFileVersionError extends StateFileUnreadableError {
-	override readonly _tag = "StateFileVersion";
-
 	constructor(
 		path: string,
 		readonly foundVersion: number,
@@ -279,13 +261,7 @@ export class StateFileVersionError extends StateFileUnreadableError {
 }
 
 export interface ListRegistryReadOptions {
-	/**
-	 * Throw {@link StateFileUnreadableError} instead of degrading an existing
-	 * but unreadable file to `[]`.
-	 *
-	 * Writers may repair corrupt state; the original bytes are preserved before
-	 * replacement. Newer versions always throw, even for lenient readers.
-	 */
+	/** Throw {@link StateFileUnreadableError} for an unreadable file, which otherwise reads as `[]`. */
 	strict?: boolean;
 }
 
@@ -312,20 +288,17 @@ export interface ListRegistry<T> {
 }
 
 /**
- * A `{ version, <key>: T[] }` state file.
- *
- * Older versions and malformed payloads read as empty in lenient mode;
- * individual invalid entries are dropped. Newer versions always fail closed.
- * A repair preserves the original file before replacing or deleting it.
+ * A `{ version, <key>: T[] }` state file, deleted with its last entry. An older
+ * version or malformed payload reads as empty and invalid entries are dropped,
+ * their bytes kept in a recovery file by the next write. A newer version always throws.
  */
 export function defineListRegistry<T>(options: {
 	version: number;
 	key: string;
 	isEntry: (value: unknown) => value is T;
 	afterWrite?: (path: string) => void;
-	mode?: number;
 }): ListRegistry<T> {
-	const { version, key, isEntry, afterWrite, mode = 0o600 } = options;
+	const { version, key, isEntry, afterWrite } = options;
 
 	function payload(value: unknown): unknown[] | undefined {
 		if (!isRecord(value) || value.version !== version) return undefined;
@@ -335,19 +308,9 @@ export function defineListRegistry<T>(options: {
 
 	const validate = (value: unknown) => payload(value)?.filter(isEntry);
 
-	/** The file's text, or `undefined` when it does not exist. */
-	async function readRaw(path: string): Promise<string | undefined> {
-		try {
-			return await readFile(path, "utf-8");
-		} catch (error) {
-			if (isMissingFile(error)) return undefined;
-			throw error;
-		}
-	}
-
 	/** Decide whether the original bytes need preserving before the caller can mutate entries. */
 	async function update(path: string, change: ChangeEntries<T>): Promise<void> {
-		const raw = await readRaw(path);
+		const raw = await readIfPresent(path);
 		const original =
 			raw === undefined
 				? undefined
@@ -359,7 +322,11 @@ export function defineListRegistry<T>(options: {
 
 		if (raw !== undefined && repair) {
 			const backup = `${path}.recovery-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2)}`;
-			await writeFile(backup, raw, { encoding: "utf-8", mode, flag: "wx" });
+			await writeFile(backup, raw, {
+				encoding: "utf-8",
+				mode: 0o600,
+				flag: "wx",
+			});
 			afterWrite?.(backup);
 		}
 
@@ -371,14 +338,14 @@ export function defineListRegistry<T>(options: {
 		const nextRaw = serialize({ version, [key]: entries });
 		if (raw === nextRaw) return;
 
-		await writeFileAtomic(path, nextRaw, { afterWrite, mode });
+		await writeFileAtomic(path, nextRaw, { afterWrite, mode: 0o600 });
 	}
 
 	return {
 		async read(path, readOptions = {}) {
 			let raw: string | undefined;
 			try {
-				raw = await readRaw(path);
+				raw = await readIfPresent(path);
 			} catch (error) {
 				if (!readOptions.strict) return [];
 				throw new StateFileUnreadableError(path, getErrorMessage(error));

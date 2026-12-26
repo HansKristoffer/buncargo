@@ -87,11 +87,8 @@ export function requestedFunctionsNode(
 const JAVA_VERSION_TIMEOUT_MS = 5_000;
 
 /**
- * Parse the major Java version from `java -version` output (or a JDK `release`
- * file's `JAVA_VERSION="..."` line).
- *
- * Handles both legacy `1.8.0_412` → `8` and modern `17.0.12` / `21` / `22-ea`
- * → `17` / `21` / `22`.
+ * The major Java version in `java -version` output or a JDK's `release` file
+ * (`JAVA_VERSION="..."`); 8 for the legacy `1.8.0_412`.
  */
 export function parseJavaMajorVersion(output: string): number | undefined {
 	const quoted = /(?:version\s+|JAVA_VERSION=)"(\d+)(?:\.(\d+))?/i.exec(output);
@@ -114,12 +111,9 @@ function majorVersionOf(version: string | undefined): number | undefined {
 }
 
 /**
- * Decide whether the detected Java major version satisfies the installed
- * `firebase-tools` version.
- *
- * Java `< 11` always fails (Firestore/Storage emulators fail on Java 8).
- * Java `>= 21` always passes. Java `11..20` warns on `firebase-tools` 13 (or
- * when the CLI version is unknown) and fails on `firebase-tools` 14+.
+ * Whether the Java on `PATH` runs the JVM emulators: from 21 on always, below
+ * 11 never. 11 to 20 fails on `firebase-tools` 14+, and warns on 13 or an
+ * unknown version.
  */
 export function evaluateJavaVersion(
 	javaMajor: number | undefined,
@@ -132,36 +126,15 @@ export function evaluateJavaVersion(
 				"Could not determine Java version from `java -version`. Install JDK 21 or newer and put its bin directory on PATH.",
 		};
 	}
-
-	if (javaMajor < 11) {
-		return {
-			ok: false,
-			detail: `Java ${javaMajor} is installed, which is too old for the Firestore, Realtime Database and Storage emulators (require JDK 11+, and JDK 21+ on firebase-tools 14+). Install JDK 21 or newer and put its bin directory on PATH.`,
-		};
-	}
-
 	if (javaMajor >= 21) return true;
 
 	const cliMajor = majorVersionOf(firebaseVersion);
-	if (cliMajor !== undefined && cliMajor >= 14) {
-		return {
-			ok: false,
-			detail: `Java ${javaMajor} is installed, but firebase-tools ${firebaseVersion} requires JDK 21 or newer for the Firestore, Realtime Database and Storage emulators. Install JDK 21+ and put its bin directory on PATH.`,
-		};
-	}
-
-	if (cliMajor === 13) {
-		return {
-			ok: false,
-			severity: "warning",
-			detail: `Java ${javaMajor} is installed; firebase-tools ${firebaseVersion} supports JDK 11+, but upgrading to JDK 21+ is required for firebase-tools 14+.`,
-		};
-	}
-
+	const runsHere = javaMajor >= 11 && (cliMajor === undefined || cliMajor < 14);
+	const cli = firebaseVersion ? ` (${firebaseVersion} is installed)` : "";
 	return {
 		ok: false,
-		severity: "warning",
-		detail: `Java ${javaMajor} is installed; firebase-tools 14+ requires JDK 21 or newer for the Firestore, Realtime Database and Storage emulators. Upgrade to JDK 21+ and put its bin directory on PATH.`,
+		...(runsHere ? { severity: "warning" as const } : {}),
+		detail: `Java ${javaMajor} is installed; the Firestore, Realtime Database and Storage emulators require JDK 11+, and JDK 21+ on firebase-tools 14+${cli}. Install JDK 21 or newer and put its bin directory on PATH.`,
 	};
 }
 
@@ -333,6 +306,12 @@ export function firebaseChecks(state: {
 			return fn(ctx);
 		};
 
+	const versionCheck = firebaseCli.testedVersionCheck("Firebase", {
+		bin: (root) => cli(root).bin,
+		// Prefer package.json metadata over spawning the Node CLI (~200ms).
+		installedVersion: (root) => readFirebaseToolsVersion(cli(root)),
+	});
+
 	/** Something the suite fills that must not be committed. */
 	const gitignored = (
 		name: string,
@@ -453,7 +432,7 @@ export function firebaseChecks(state: {
 				if (missing.length === 0) return true;
 
 				const commands = missing
-					.map((download) => downloadCommand(root, download.name).display)
+					.map((name) => downloadCommand(root, name).display)
 					.join(" && ");
 				const guarded =
 					egressGuard?.enabled &&
@@ -465,12 +444,12 @@ export function firebaseChecks(state: {
 				return {
 					ok: false,
 					...(guarded ? {} : { severity: "warning" as const }),
-					detail: `${missing.map((download) => download.name).join(", ")} not downloaded yet (${why}); run \`${commands}\``,
+					detail: `${missing.join(", ")} not downloaded yet (${why}); run \`${commands}\``,
 				};
 			}),
 			fix: ({ root }) => {
-				for (const download of missingDownloads(root)) {
-					const { dir, argv, display } = downloadCommand(root, download.name);
+				for (const name of missingDownloads(root)) {
+					const { dir, argv, display } = downloadCommand(root, name);
 					const result = Bun.spawnSync(argv, {
 						cwd: dir,
 						stdin: "ignore",
@@ -492,30 +471,7 @@ export function firebaseChecks(state: {
 		gitignored("Firebase emulator data is gitignored", state.dataDir, {
 			directory: true,
 		}),
-		{
-			name: "Firebase CLI version is tested",
-			fast: false,
-			severity: "warning",
-			check: whenActive(async ({ root }) => {
-				const selected = cli(root);
-				// Prefer package.json metadata over spawning the Node CLI (~200ms).
-				const version =
-					readFirebaseToolsVersion(selected) ??
-					(await sharedRead(`firebase:version:${root}:${selected.bin}`, () =>
-						firebaseCli.version(selected.bin, root),
-					));
-				if (!version) {
-					return { ok: false, detail: "`firebase --version` failed" };
-				}
-
-				return (
-					firebaseCli.isTested(version) || {
-						ok: false,
-						detail: `Firebase CLI ${version} is outside the tested 13.x–15.x range`,
-					}
-				);
-			}),
-		},
+		{ ...versionCheck, check: whenActive(versionCheck.check) },
 		{
 			name: "Cloud Functions run on the Node they ask for",
 			severity: "warning",
@@ -549,9 +505,16 @@ export function firebaseChecks(state: {
 				if (runsOn.major === requested.major) {
 					return { ok: true, detail: `Node ${runsOn.major} (${runsOn.from})` };
 				}
+				const unchosen = env.projectNode ? "unmatched" : "off";
+				const fix = functionsNodeFix(
+					requested.major,
+					chosen ? "chosen" : unchosen,
+					process.env,
+					process.platform,
+				);
 				return {
 					ok: false,
-					detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen ? "chosen" : env.projectNode ? "unmatched" : "off", process.env, process.platform)}`,
+					detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${fix}`,
 				};
 			}),
 		},

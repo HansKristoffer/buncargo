@@ -111,10 +111,7 @@ export function globPaths(
 	return [...paths].sort();
 }
 
-/**
- * The `.ts` and `.tsx` files under `dir`. A walk rather than a glob, so it
- * never descends into `node_modules` or a dot directory.
- */
+/** How many `.ts` and `.tsx` files are under `dir`. */
 export function countTypeScriptFiles(dir: string): number {
 	let count = 0;
 	let entries: Dirent[];

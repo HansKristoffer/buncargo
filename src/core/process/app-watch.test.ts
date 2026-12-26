@@ -98,6 +98,7 @@ describe("startDevServers watch", () => {
 				() => ({}),
 				{},
 				{
+					portMode: "offset",
 					verbose: false,
 					waitForExit: false,
 					waitForHealth: async () => {},

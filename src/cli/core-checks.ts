@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { compact, isRecord } from "hanzio";
-import { containerRuntimeForEnv, isRuntimeUp } from "../container-runtime";
 import {
 	checkoutFileProblem,
 	declaredCheckoutFiles,
@@ -51,14 +50,6 @@ import {
 } from "./commands/check/bun-version";
 import { configSecretScopes } from "./secrets-scopes";
 import { strayLoopbackUrls } from "./stray-loopback";
-
-/**
- * The checks every checkout gets, before the config's and its integrations'.
- *
- * Only the cheap ones are `fast`: `dev` pays for a fast check on every run in
- * every worktree, and the runtime and Prisma are already handled by `dev`
- * itself (it starts the runtime and runs `prisma.generate`).
- */
 
 /** Whether the root `package.json` declares anything to install. */
 function declaresDependencies(root: string): boolean {
@@ -172,6 +163,12 @@ function projectNodeHint(root: string): string {
 	return `; ${chosen} is installed: set \`node: "project"\` in dev.config.ts to run the checkout on it`;
 }
 
+/**
+ * The checks every checkout gets, before the config's and its integrations'.
+ *
+ * Only the cheap ones are `fast`: `dev` pays for a fast check on every run in
+ * every worktree, and runs `prisma.generate` itself.
+ */
 function coreChecks(
 	env: AnyDevEnvironment,
 	options: CoreCheckOptions,
@@ -184,7 +181,7 @@ function coreChecks(
 
 	// A fresh worktree has none, and every app then fails on its first import
 	// (`tsgo: command not found`) after the containers were already started.
-	// ponytail: presence only; a lockfile edit since the install is not caught.
+	// Presence only: a lockfile edit since the install is not caught.
 	if (declaresDependencies(env.root)) {
 		const manager = detectPackageManager(env.root);
 		checks.push({
@@ -308,24 +305,9 @@ function coreChecks(
 		});
 	}
 
-	if (Object.keys(env.services).length > 0) {
-		checks.push({
-			name: "Container runtime is running",
-			fast: false,
-			check: () =>
-				options.runtimeUp?.() ?? isRuntimeUp(containerRuntimeForEnv(env)),
-			fix: () => containerRuntimeForEnv(env).ensureRunning(),
-			fixDescription: "start the container runtime",
-		});
-	}
-
-	const scopes = configSecretScopes({
-		root: env.root,
-		secrets: env.secrets,
-		apps: env.apps,
-		tasks: options.tasks,
-		integrations: env.integrations,
-	}).map(({ scope }) => scope);
+	const scopes = configSecretScopes(env, options.tasks).map(
+		({ scope }) => scope,
+	);
 	const [firstScope] = scopes;
 	if (firstScope) {
 		const { siteUrl } = firstScope;
@@ -360,14 +342,7 @@ function coreChecks(
 					);
 				}
 				// `secrets: false` keeps `exec` from prefetching the expired scope before logging in.
-				const result = await ctx.env.exec(login, {
-					verbose: true,
-					throwOnError: false,
-					secrets: false,
-				});
-				if (result.exitCode !== 0) {
-					throw new Error(`exited with code ${result.exitCode}`);
-				}
+				await ctx.env.exec(login, { verbose: true, secrets: false });
 			},
 			fixDescription: `run \`${login}\``,
 		});
@@ -527,11 +502,6 @@ interface CoreCheckOptions {
 	tasks?: Readonly<
 		Record<string, Pick<TaskConfig, "app" | "cwd" | "watch" | "secrets">>
 	>;
-	/**
-	 * Whether the env's container runtime is up, when the caller already
-	 * asked it (`doctor` probes once per run): otherwise the check probes.
-	 */
-	runtimeUp?: () => boolean;
 }
 
 /** Core checks, then the config's `setupChecks` (its integrations' already appended there). */

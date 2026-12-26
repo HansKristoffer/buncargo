@@ -20,20 +20,12 @@ const INSTALL_LOCK_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * Frozen-lockfile install in the checkout (`bun install --frozen-lockfile`,
- * `pnpm install --frozen-lockfile`, …), before the command it was asked for.
- * The project's postinstall scripts (`prisma generate`) run as part of it.
+ * `pnpm install --frozen-lockfile`, …). Its output goes to stderr, so a
+ * `--json` command's stdout stays one JSON document.
  *
- * `stillNeeded` is asked again under the checkout's lock: by default, whether
- * the dependencies still predate the lockfile.
- *
- * Its output goes to stderr, so a `--json` command's stdout stays one JSON
- * document. Agents in several terminals of one worktree install once: the
- * others wait on the checkout's lock and find it done.
- *
- * It refuses to start an install that cannot succeed: one whose `.npmrc`
- * needs a registry token the environment lacks. A failed install leaves
- * `node_modules` partly unlinked, so the next command finds less than the
- * stale install it had.
+ * `stillNeeded` is asked again under the checkout's lock, so several terminals
+ * of one worktree install once. An install that cannot succeed is not started,
+ * because a failed one leaves `node_modules` partly unlinked.
  */
 export function installCheckout(
 	need: InstallNeed,

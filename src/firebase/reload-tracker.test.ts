@@ -1,39 +1,16 @@
 import { describe, expect, it } from "bun:test";
-import type { Clock } from "../core/clock";
+import { createTestClock } from "../core/test-env.testing";
 import { FunctionsReloadTracker } from "./reload-tracker";
 
-/** A clock the test moves by hand; timers fire as it passes them. */
 function manualClock() {
-	let now = 0;
-	let timers: { at: number; callback: () => void }[] = [];
-	const clock: Clock = {
-		now: () => now,
-		setTimer: (callback, ms) => {
-			const timer = { at: now + ms, callback };
-			timers.push(timer);
-			return () => {
-				timers = timers.filter((entry) => entry !== timer);
-			};
-		},
-	};
-	const advanceTo = (at: number) => {
-		for (;;) {
-			const next = timers
-				.filter((timer) => timer.at <= at)
-				.sort((a, b) => a.at - b.at)[0];
-			if (!next) break;
-			timers = timers.filter((timer) => timer !== next);
-			now = next.at;
-			next.callback();
-		}
-		now = at;
-	};
+	const clock = createTestClock();
+	const advanceTo = (at: number) => clock.advance(at - clock.now());
 	return { clock, advanceTo };
 }
 
 // Measured in Kanpla: Nx wrote `package.json` 4 s before `index.js`, so the
 // emulator reloaded the old bundle mid-build and printed it after the build
-// ended, then the new one. Its first load took 12 s, a reload about 5 s.
+// ended, then the new one.
 describe("FunctionsReloadTracker", () => {
 	it("reports the reload printed last, not the one of the bundle the build was still writing", () => {
 		const { clock, advanceTo } = manualClock();

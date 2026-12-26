@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getErrorMessage, isRecord } from "hanzio";
+import { getErrorMessage } from "hanzio";
+import { recordOrEmpty } from "../core/json-shape";
 
 /** The Firebase CLI's default config file. */
 export const FIREBASE_CONFIG_FILE = "firebase.json";
@@ -26,11 +27,6 @@ export interface FirebaseProject {
 	defaultProject?: string;
 }
 
-/** `value` when it is an object, else an empty one. */
-export function record(value: unknown): Record<string, unknown> {
-	return isRecord(value) ? value : {};
-}
-
 function parseJsonc(text: string): unknown {
 	return typeof Bun !== "undefined" ? Bun.JSONC.parse(text) : JSON.parse(text);
 }
@@ -38,10 +34,10 @@ function parseJsonc(text: string): unknown {
 function readDefaultProject(dirs: readonly string[]): string | undefined {
 	for (const dir of dirs) {
 		try {
-			const rc = record(
+			const rc = recordOrEmpty(
 				parseJsonc(readFileSync(join(dir, ".firebaserc"), "utf8")),
 			);
-			const project = record(rc.projects).default;
+			const project = recordOrEmpty(rc.projects).default;
 			if (typeof project === "string" && project) return project;
 		} catch {
 			// No `.firebaserc` here, or one that does not parse: try the next directory.
@@ -73,7 +69,7 @@ export function readFirebaseProject(
 	if (!exists) return project;
 
 	try {
-		const raw = record(parseJsonc(readFileSync(path, "utf8")));
+		const raw = recordOrEmpty(parseJsonc(readFileSync(path, "utf8")));
 		return { ...project, raw };
 	} catch (error) {
 		return { ...project, error: getErrorMessage(error) };
@@ -91,7 +87,7 @@ export function functionsCodebases(
 	const entries = Array.isArray(raw.functions)
 		? raw.functions
 		: [raw.functions];
-	return entries.map(record);
+	return entries.map(recordOrEmpty);
 }
 
 /** Every codebase's `functions.source`, in order; `["functions"]` when none names one. */

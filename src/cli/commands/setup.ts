@@ -1,10 +1,11 @@
 import { getErrorMessage } from "hanzio";
+import { containerRuntimeForEnv, isRuntimeUp } from "../../container-runtime";
 import { findMonorepoRoot } from "../../core/ports";
 import { askChoice, isInteractive } from "../../core/prompt";
 import { isCI } from "../../core/runtime-flags";
 import { plural } from "../../core/style";
 import { internalsOf } from "../../environment/internals";
-import type { CheckContext, SetupCheck } from "../../types";
+import type { AnyDevEnvironment, CheckContext, SetupCheck } from "../../types";
 import type { CheckResult } from "../checks";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
@@ -26,17 +27,26 @@ function fixLabel(check: SetupCheck): string {
 
 async function applyFix(check: SetupCheck, ctx: CheckContext): Promise<void> {
 	if (typeof check.fix === "string") {
-		const result = await ctx.env.exec(check.fix, {
-			verbose: true,
-			throwOnError: false,
-		});
-		if (result.exitCode !== 0) {
-			throw new Error(`exited with code ${result.exitCode}`);
-		}
+		await ctx.env.exec(check.fix, { verbose: true });
 		return;
 	}
 
 	await check.fix?.(ctx);
+}
+
+/** Only `setup` has this one: `dev` and `doctor` look at the runtime themselves. */
+function runtimeCheck(env: AnyDevEnvironment): SetupCheck[] {
+	if (Object.keys(env.services).length === 0) return [];
+
+	const runtime = containerRuntimeForEnv(env);
+	return [
+		{
+			name: "Container runtime is running",
+			check: () => isRuntimeUp(runtime),
+			fix: () => runtime.ensureRunning(),
+			fixDescription: "start the container runtime",
+		},
+	];
 }
 
 /**
@@ -72,10 +82,13 @@ async function setup(values: {
 	const env = await loadDevEnv();
 	const internals = internalsOf(env);
 	const ctx = buildCheckContext(env, internals);
-	const checks = allChecks(env, internals.config.setupChecks, {
-		egressGuardEnabled: internals.config.egressGuard?.enabled,
-		tasks: internals.config.tasks,
-	});
+	const checks = [
+		...runtimeCheck(env),
+		...allChecks(env, internals.config.setupChecks, {
+			egressGuardEnabled: internals.config.egressGuard?.enabled,
+			tasks: internals.config.tasks,
+		}),
+	];
 	const autoFix = values.yes || isCI();
 	const canAsk = !autoFix && isInteractive();
 

@@ -1,4 +1,3 @@
-import { typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
 import {
 	createPortOwnerSnapshotAsync,
@@ -16,54 +15,21 @@ import * as log from "./log";
 // happens only on an explicit `y` or `--takeover`.
 
 /**
- * What a `dev` run decided about apps another run serves: nothing, every one
- * (`--takeover`), or the apps a prompt or the unhealthy-app rule accepted.
- *
- * One value read at every point that acts on it: the explicit takeover, the
- * unhealthy-app takeover, the "already running" prompt and the exclusive
- * leases. Reading `--takeover` alone at each would ask again at the lease
- * about an app a `y` already took over, or refuse there with no terminal after
- * the other run's server was stopped.
+ * The apps a `dev` run moves here from another run: every one (`--takeover`),
+ * or those a prompt or the unhealthy-app rule accepted. One value for every
+ * reader: `--takeover` alone would ask again at the lease of an accepted app.
  */
-export type TakeoverDecision =
-	| { kind: "none" }
-	| { kind: "all" }
-	| { kind: "apps"; names: ReadonlySet<string> };
-
-export function initialTakeover(flag: boolean): TakeoverDecision {
-	return flag ? { kind: "all" } : { kind: "none" };
-}
+export type TakeoverDecision = "all" | ReadonlySet<string>;
 
 /** Whether `app` is to be moved here from the run that has it. */
 export function takesOver(decision: TakeoverDecision, app: string): boolean {
-	return typedSwitch(decision, "kind", {
-		none: () => false,
-		all: () => true,
-		apps: ({ names }) => names.has(app),
-	});
-}
-
-/** `decision` with `names` accepted too. */
-export function acceptTakeover(
-	decision: TakeoverDecision,
-	names: readonly string[],
-): TakeoverDecision {
-	return typedSwitch(decision, "kind", {
-		none: () => ({ kind: "apps", names: new Set(names) }),
-		all: () => decision,
-		apps: ({ names: accepted }) => ({
-			kind: "apps",
-			names: new Set([...accepted, ...names]),
-		}),
-	});
+	return decision === "all" || decision.has(app);
 }
 
 /**
  * Whether to ask about taking over the selected apps when every one already
- * runs elsewhere. Not when `--takeover` already did, when the run has
- * something of its own to keep open (tunnels to open, frp sharing), or when
- * it inherited public URLs from the run it would stop: those tunnels end with
- * that run, and this one would advertise their dead URLs.
+ * runs elsewhere. Not when this run has work of its own (tunnels, sharing),
+ * or inherited public URLs: those tunnels end with the run it would stop.
  */
 export function shouldOfferTakeover(input: {
 	decision: TakeoverDecision;
@@ -75,17 +41,12 @@ export function shouldOfferTakeover(input: {
 }): boolean {
 	const ownWork = input.pendingTunnels || input.sharing;
 	return (
-		input.decision.kind !== "all" &&
+		input.decision !== "all" &&
 		input.nothingToSpawn &&
 		input.candidates > 0 &&
 		!ownWork &&
 		!input.inheritsPublicUrls
 	);
-}
-
-export interface TakeoverCandidates {
-	apps: Record<string, ResolvedApp>;
-	names: string[];
 }
 
 /**
@@ -96,15 +57,10 @@ export interface TakeoverCandidates {
  */
 export function takeoverCandidates(
 	reusedApps: Record<string, ResolvedApp>,
-	ports: Record<string, number>,
-): TakeoverCandidates {
-	const apps: Record<string, ResolvedApp> = {};
-	for (const [name, config] of Object.entries(reusedApps)) {
-		if (config.devCommand === false) continue;
-		if (ports[name] === undefined && config.port !== undefined) continue;
-		apps[name] = config;
-	}
-	return { apps, names: Object.keys(apps) };
+): Record<string, ResolvedApp> {
+	return Object.fromEntries(
+		Object.entries(reusedApps).filter(([, app]) => app.devCommand !== false),
+	);
 }
 
 /**
@@ -140,45 +96,37 @@ export async function promptUnhealthyTakeover(
 /**
  * Stop whatever serves each app's port, so this run can bind it.
  *
- * The other `buncargo dev` notices its servers exit and tears itself down: it
- * drops only the host routes carrying its own pid, which this run has already
- * overwritten, and hands the containers to the watchdog's idle backstop rather
- * than stopping them.
+ * The other `buncargo dev` tears itself down once its servers exit. It drops
+ * only the host routes with its own pid and leaves the containers running.
  */
 export async function stopRunningApps(
-	names: string[],
+	apps: Record<string, ResolvedApp>,
 	ports: Record<string, number>,
 	options: {
 		runtime: ContainerRuntimeAdapter | undefined;
-		skipContainers: boolean;
 		root: string;
-		apps: Record<string, ResolvedApp>;
 	},
 ): Promise<string[]> {
 	const workerNames: string[] = [];
 	const portTargets: { name: string; port: number; stopGraceMs?: number }[] =
 		[];
 
-	for (const name of names) {
-		const app = options.apps[name];
-		// A worker has no port: it is stopped through the worker registry, not by its port.
-		if (app && app.port === undefined) {
+	for (const [name, app] of Object.entries(apps)) {
+		// A worker has no port: it is stopped through the worker registry.
+		if (app.port === undefined) {
 			workerNames.push(name);
 			continue;
 		}
-		const port = ports[name];
-		if (port !== undefined) {
-			portTargets.push({ name, port, stopGraceMs: app?.stopGraceMs });
-		}
+		const { stopGraceMs } = app;
+		portTargets.push({ name, port: ports[name], stopGraceMs });
 	}
 
-	// Take one port-owner snapshot across every port target, then stop them
-	// concurrently so multi-app takeover does not pay N serial grace waits.
+	// One snapshot, stopped concurrently: no N serial grace waits.
 	const snapshot =
 		portTargets.length > 0
 			? await createPortOwnerSnapshotAsync({
 					runtime: options.runtime,
-					skipContainers: options.skipContainers,
+					skipContainers: options.runtime === undefined,
 					ports: portTargets.map((t) => t.port),
 					includeCwd: false,
 				})
@@ -206,7 +154,7 @@ export async function stopRunningApps(
 				if (!owner) return undefined;
 				const released = await killPortOwnerFoundBy(async () => owner, port, {
 					runtime: options.runtime,
-					skipContainers: options.skipContainers,
+					skipContainers: options.runtime === undefined,
 					verbose: false,
 					timeout: stopGraceMs,
 				});

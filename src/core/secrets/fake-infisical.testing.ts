@@ -1,10 +1,12 @@
+import { afterEach } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fakeBinary, removeTempDir } from "../test-env.testing";
+import { fakeBinary, removeTempDir, useEnv } from "../test-env.testing";
+import { clearScopeSecretsCache } from "./fetch";
 
 /**
- * A stand-in Infisical for tests: an HTTP server with the three endpoints
+ * A stand-in Infisical for tests: an HTTP server with the four endpoints
  * buncargo calls, and a CLI that prints a session token for one organization.
  * Records every request and CLI run, so "one fetch" and "no CLI" are
  * observable.
@@ -15,7 +17,7 @@ import { fakeBinary, removeTempDir } from "../test-env.testing";
  * `session` tells apart the tokens of successive logins, `exchange` those one
  * login was exchanged for.
  */
-export function sessionToken(
+function sessionToken(
 	organizationId: string,
 	session = 0,
 	exchange = 0,
@@ -30,34 +32,19 @@ export function sessionToken(
 	return `${encode({ alg: "none" })}.${encode(claims)}.sig`;
 }
 
-/** The organization a token is scoped to. */
-function organizationOf(auth: string): string | undefined {
+/** The claims of the {@link sessionToken} in an `authorization` header; none without one. */
+function claimsOf(auth: string): { organizationId?: string; session?: number } {
 	try {
-		const claims = JSON.parse(
-			Buffer.from(auth.split(".")[1] ?? "", "base64url").toString(),
-		) as { organizationId?: unknown };
-		return typeof claims.organizationId === "string"
-			? claims.organizationId
-			: undefined;
+		return JSON.parse(Buffer.from(auth.split(".")[1], "base64url").toString());
 	} catch {
-		return undefined;
-	}
-}
-
-/** The login a token, or an organization token exchanged from it, belongs to. */
-function sessionOf(auth: string): number {
-	try {
-		const claims = JSON.parse(
-			Buffer.from(auth.split(".")[1] ?? "", "base64url").toString(),
-		) as { session?: unknown };
-		return typeof claims.session === "number" ? claims.session : 0;
-	} catch {
-		return 0;
+		return {};
 	}
 }
 
 export interface FakeInfisical {
 	siteUrl: string;
+	cliPath: string;
+	home: string;
 	/** `METHOD /path` of every HTTP request. */
 	requests: string[];
 	/** Argument lists of every CLI run. */
@@ -116,7 +103,7 @@ export function startFakeInfisical(
 		/** The organization owning a project: a session scoped to any other is refused it (HTTP 403). */
 		projectOrganizations?: Record<string, string>;
 	} = {},
-): FakeInfisical & { cliPath: string; home: string } {
+): FakeInfisical {
 	const dir = mkdtempSync(join(tmpdir(), "buncargo-fake-infisical-"));
 	const log = join(dir, "cli.log");
 	const releaseFile = join(dir, "released");
@@ -177,7 +164,11 @@ ${options.holdCli ? `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.0
 				if (options.mfaOrganizations?.includes(organizationId)) {
 					return Response.json({ token: "x", isMfaEnabled: true });
 				}
-				const token = sessionToken(organizationId, sessionOf(auth), exchange);
+				const token = sessionToken(
+					organizationId,
+					claimsOf(auth).session,
+					exchange,
+				);
 				exchanged.add(token);
 				return Response.json({ token });
 			}
@@ -206,7 +197,7 @@ ${options.holdCli ? `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.0
 				if (options.forbiddenProjects?.includes(projectId))
 					return new Response("{}", { status: 403 });
 				const owner = options.projectOrganizations?.[projectId];
-				if (owner && organizationOf(auth.replace(/^Bearer /, "")) !== owner)
+				if (owner && claimsOf(auth).organizationId !== owner)
 					return new Response("{}", { status: 403 });
 				const project =
 					folders[`${projectId}:${environment}:${secretPath}`] ??
@@ -258,5 +249,25 @@ ${options.holdCli ? `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.0
 			server.stop(true);
 			removeTempDir(dir);
 		},
+	};
+}
+
+/**
+ * {@link startFakeInfisical} for the calling scope: the code under test finds
+ * the newest fake's CLI, with nothing cached, and each stops after its test.
+ */
+export function useFakeInfisical(): typeof startFakeInfisical {
+	useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+	const fakes: FakeInfisical[] = [];
+	afterEach(() => {
+		clearScopeSecretsCache();
+		for (const fake of fakes.splice(0)) fake.stop();
+	});
+	return (options) => {
+		const fake = startFakeInfisical(options);
+		fakes.push(fake);
+		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
+		clearScopeSecretsCache();
+		return fake;
 	};
 }

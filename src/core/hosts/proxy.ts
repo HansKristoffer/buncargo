@@ -60,7 +60,7 @@ export type ProxyRouteLookup = (
 export interface ProxyOwner {
 	lookup: ProxyRouteLookup;
 	routes: () => ProxyRoutesView;
-	/** What a health request with {@link HEALTH_REFRESH_PARAM} waits for. */
+	/** A health request's {@link HEALTH_REFRESH_PARAM}. Never rejects: a reload that failed still answers. */
 	refresh: () => Promise<void>;
 	/** Age of `lastReloadAt` past which the map is reported as stale. */
 	staleAfterMs: number;
@@ -125,8 +125,6 @@ export function closestHostname(
 	hostname: string,
 	known: string[],
 ): string | undefined {
-	if (known.includes(hostname)) return hostname;
-
 	// A known name that is a parent or child domain of the request. The longer
 	// parent wins: `a.b.localhost` is closer to `b.localhost` than to `localhost`.
 	let best: string | undefined;
@@ -167,9 +165,8 @@ export function createProxyFetch(
 		const url = new URL(request.url);
 
 		if (url.pathname === HEALTH_PATH) {
-			// A reload that failed still answers: the body says what is served.
 			if (url.searchParams.has(HEALTH_REFRESH_PARAM)) {
-				await refresh().catch(() => {});
+				await refresh();
 			}
 
 			const view = routes();
@@ -300,7 +297,6 @@ export function createProxyFetch(
 			const canInjectOverlay =
 				overlayScripts.length > 0 &&
 				upstreamResponse.status !== 204 &&
-				upstreamResponse.status !== 304 &&
 				(upstreamResponse.status < 300 || upstreamResponse.status >= 400) &&
 				!upstreamResponse.headers.get("content-encoding") &&
 				isHtmlContentType(upstreamResponse.headers.get("content-type"));
@@ -357,12 +353,7 @@ interface ProxyWebsocketHandlers {
 }
 
 const GOING_AWAY = 1001;
-/**
- * Frames to hold while the upstream handshake completes.
- *
- * A handshake that never finishes would otherwise let a chatty client grow this
- * without bound inside a daemon that runs for days.
- */
+/** Frames held per client while the upstream handshake completes, which may be never. */
 const MAX_PENDING_FRAMES = 32;
 
 export function createWebsocketHandlers(
@@ -400,13 +391,11 @@ export function createWebsocketHandlers(
 			ws.close();
 		});
 
+		// A `close` event always follows. Without the re-probe, an app that
+		// restarted on the other loopback family has its HMR socket dialed at the
+		// old one for as long as the daemon runs.
 		socket.addEventListener("error", () => {
-			upstreams.delete(socket);
-			// Re-probe next time, as the HTTP path does: an app that restarted
-			// on the other loopback family otherwise has its HMR socket dialed
-			// at the old one for as long as the daemon runs.
 			if (!opened) upstream.forget(ws.data.targetPort);
-			ws.close();
 		});
 	}
 
@@ -448,11 +437,7 @@ export function createWebsocketHandlers(
 		},
 		closeAll() {
 			for (const socket of upstreams) {
-				try {
-					socket.close(GOING_AWAY, "buncargo proxy restarting");
-				} catch {
-					// already closing
-				}
+				socket.close(GOING_AWAY, "buncargo proxy restarting");
 			}
 			upstreams.clear();
 		},
@@ -473,11 +458,9 @@ export interface LocalProxy {
 /**
  * Both loopback families, IPv4 first.
  *
- * Browsers resolve `*.localhost` to `::1` as well as `127.0.0.1` and dial
- * `::1` first. A proxy bound to `127.0.0.1` alone passes every CLI health
- * check while leaving `[::1]:443` to whatever else is listening — a Node
- * server on the dual-stack wildcard binds there without conflict — and the
- * browser reports its plain-HTTP answer as ERR_SSL_PROTOCOL_ERROR.
+ * Browsers dial `::1` first for `*.localhost`. Bound to `127.0.0.1` alone,
+ * every CLI check passes while whatever else holds `[::1]:443` answers the
+ * browser in plain HTTP, reported as ERR_SSL_PROTOCOL_ERROR.
  */
 export const LOOPBACK_HOSTNAMES: readonly string[] = ["127.0.0.1", "::1"];
 

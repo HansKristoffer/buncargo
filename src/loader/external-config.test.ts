@@ -28,7 +28,8 @@ import {
 } from "../core/state-paths";
 import { useTempDirs, useTempHome, withEnv } from "../core/test-env.testing";
 import { internalsOf } from "../environment";
-import { clearDevEnvCache, loadDevEnv, resolveConfigLocation } from ".";
+import { clearDevEnvCache, loadDevEnv } from ".";
+import { resolveConfigLocation } from "./find-config-file";
 
 const tempDir = useTempDirs();
 const home = useTempHome();
@@ -51,22 +52,9 @@ function makeGitCheckout(
 function writeConfig(
 	path: string,
 	projectPrefix: string,
-	mode: "object" | "define-factory" | "raw-factory" = "object",
+	mode: "define-factory" | "raw-factory" = "define-factory",
 ): void {
 	mkdirSync(dirname(path), { recursive: true });
-	if (mode === "object") {
-		writeFileSync(
-			path,
-			`import { defineDevConfig } from ${JSON.stringify(BUNCARGO_SRC)};
-export default defineDevConfig({
-	projectPrefix: ${JSON.stringify(projectPrefix)},
-	services: { postgres: { port: 5432 } },
-	apps: { web: { port: 3000, devCommand: "echo web" } },
-});
-`,
-		);
-		return;
-	}
 	if (mode === "define-factory") {
 		writeFileSync(
 			path,
@@ -179,7 +167,7 @@ describe("factory configs and external state isolation", () => {
 		mkdirSync(subDir, { recursive: true });
 
 		const defineFactoryPath = join(base, "cfg-a", "dev.config.ts");
-		writeConfig(defineFactoryPath, "kanpla-a", "define-factory");
+		writeConfig(defineFactoryPath, "kanpla-a");
 
 		const envA = await loadDevEnv({
 			cwd: subDir,
@@ -227,7 +215,7 @@ describe("factory configs and external state isolation", () => {
 			"kanpla",
 			"dev.config.ts",
 		);
-		writeConfig(externalConfig, "kanpla-ext", "define-factory");
+		writeConfig(externalConfig, "kanpla-ext");
 
 		const env = await loadDevEnv({ cwd: checkout, fresh: true });
 		const expectedExternalDir = getExternalProjectStateDir(checkout, home());
@@ -254,14 +242,13 @@ describe("factory configs and external state isolation", () => {
 
 		// Zero files or directories added inside the target checkout (only .git exists).
 		expect(readdirSync(checkout)).toEqual([".git"]);
-		expect(existsSync(join(checkout, ".buncargo"))).toBe(false);
 	});
 
-	it("keeps external state dir consistent across subsequent CLI invocations without --config", async () => {
+	it("takes the config from --config and BUNCARGO_CONFIG, leaving the checkout untouched", async () => {
 		const base = tempDir("buncargo-ext-cli-");
 		const checkout = makeGitCheckout(base, "kanpla");
 		const externalConfig = join(base, "outside", "kanpla.config.ts");
-		writeConfig(externalConfig, "kanpla-cli", "define-factory");
+		writeConfig(externalConfig, "kanpla-cli");
 
 		const runWithFlag = await spawnCli(
 			checkout,
@@ -270,16 +257,6 @@ describe("factory configs and external state isolation", () => {
 		);
 		expect(runWithFlag.exitCode).toBe(0);
 		expect(runWithFlag.stdout.trim()).toBe(checkout);
-
-		const runWithLeadingFlag = await spawnCli(
-			checkout,
-			["--config", externalConfig, "env", "--get", "FACTORY_CONFIG_DIR"],
-			{ env: { HOME: home(), BUNCARGO_HOSTS: "0" } },
-		);
-		expect(runWithLeadingFlag.exitCode).toBe(0);
-		expect(runWithLeadingFlag.stdout.trim()).toBe(
-			realpathSync(dirname(externalConfig)),
-		);
 
 		const runWithEnv = await spawnCli(
 			checkout,
@@ -303,14 +280,15 @@ describe("factory configs and external state isolation", () => {
 		expect(runMissing.exitCode).toBe(1);
 		expect(runMissing.stderr).toContain("Config file not found (--config)");
 
-		// Once external state dir exists on disk, commands without --config resolve the same external dir.
-		const expectedExternalDir = getExternalProjectStateDir(checkout, home());
-		mkdirSync(expectedExternalDir, { recursive: true });
-		clearDevEnvCache();
-		expect(getProjectStateDir(checkout)).toBe(expectedExternalDir);
-
 		// Target checkout stays completely untouched.
 		expect(readdirSync(checkout)).toEqual([".git"]);
+	});
+
+	it("finds an existing external state dir without --config or BUNCARGO_CONFIG", () => {
+		const checkout = makeGitCheckout(tempDir("buncargo-ext-dir-"), "kanpla");
+		const externalDir = getExternalProjectStateDir(checkout, home());
+		mkdirSync(externalDir, { recursive: true });
+		expect(getProjectStateDir(checkout)).toBe(externalDir);
 	});
 
 	it("handles symlinked parent dirs in isPathInside, isolates unrelated checkouts under BUNCARGO_CONFIG, and cleans external state dirs in gc", async () => {

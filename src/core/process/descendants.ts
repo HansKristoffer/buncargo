@@ -29,13 +29,10 @@ const SURVIVOR_KILL_WAIT_MS = 1000;
 export const SURVIVOR_STOP_MS = SURVIVOR_GRACE_MS + SURVIVOR_KILL_WAIT_MS;
 
 /**
- * The processes an app started, wherever they went: an app's own process
- * group is what stopping it signals, and a CLI that spawns its workers
- * `detached` (the Firebase emulators' JVMs) puts them in groups of their own,
- * which outlive it holding their ports. Once their parent is gone they are
- * the init process's, and nothing links them to the app any more, so they
- * are recorded while it still runs, by pid and birth identity, and whatever
- * of them is left once the app is down is stopped too.
+ * The processes an app started in groups of their own (the Firebase emulators'
+ * JVMs), which outlive it holding their ports. Once their parent is gone
+ * nothing links them to the app, so they are recorded while it still runs, by
+ * pid and birth identity.
  */
 export class Descendants {
 	private readonly known = new Map<number, string>();
@@ -56,58 +53,56 @@ export class Descendants {
 		for (const [pid, identity] of identities) this.known.set(pid, identity);
 	}
 
-	/**
-	 * Stop every recorded process that still runs as itself: SIGTERM, then
-	 * SIGKILL after a short grace. A pid now naming another process (its
-	 * identity changed) is left alone. Returns the pids it signalled.
-	 */
-	async stopSurvivors(): Promise<number[]> {
-		const survivors = await this.survivors();
-		if (survivors.length === 0) return [];
-
-		this.signal(survivors, "SIGTERM");
-		if (await this.waitGone(survivors, SURVIVOR_GRACE_MS)) return survivors;
-
-		// Awaited too: a killed process holds its ports until it is gone, so
-		// a `dev` started straight after `stop` would find them taken.
-		const left = await this.survivors();
-		this.signal(left, "SIGKILL");
-		await this.waitGone(left, SURVIVOR_KILL_WAIT_MS);
-		return survivors;
+	/** {@link stopRecorded} for what is left of them. */
+	stopSurvivors(): Promise<void> {
+		return stopRecorded(this.known, { deps: this.deps });
 	}
+}
 
-	/** Whether every one of `pids` was gone within `timeoutMs`. */
-	private async waitGone(
-		pids: readonly number[],
-		timeoutMs: number,
-	): Promise<boolean> {
-		const areGone = () => !pids.some((pid) => this.deps.alive(pid));
-		const gone = await pollWith(this.deps.clock, areGone, {
-			timeoutMs,
-			intervalMs: SURVIVOR_POLL_MS,
-		});
-		return gone === true;
-	}
-
-	private async survivors(): Promise<number[]> {
-		const candidates = [...this.known.keys()].filter((pid) =>
-			this.deps.alive(pid),
-		);
+/**
+ * Stop every process in `known` (pid to birth identity) that still runs as
+ * itself: SIGTERM, then SIGKILL after `graceMs`. A pid now naming another
+ * process is left alone.
+ */
+export async function stopRecorded(
+	known: ReadonlyMap<number, string>,
+	{
+		graceMs = SURVIVOR_GRACE_MS,
+		signal,
+		deps = systemDeps,
+	}: { graceMs?: number; signal?: AbortSignal; deps?: DescendantDeps },
+): Promise<void> {
+	const survivors = async () => {
+		const candidates = [...known.keys()].filter((pid) => deps.alive(pid));
 		if (candidates.length === 0) return [];
 
-		const identities = await this.deps.identities(candidates);
-		return candidates.filter(
-			(pid) => identities.get(pid) === this.known.get(pid),
-		);
-	}
-
-	private signal(pids: readonly number[], signal: NodeJS.Signals): void {
+		const identities = await deps.identities(candidates);
+		return candidates.filter((pid) => identities.get(pid) === known.get(pid));
+	};
+	/** Signal `pids`, and whether every one was gone within `timeoutMs`. */
+	const stop = async (
+		pids: readonly number[],
+		name: NodeJS.Signals,
+		timeoutMs: number,
+	) => {
 		for (const pid of pids) {
 			try {
-				this.deps.kill(pid, signal);
+				deps.kill(pid, name);
 			} catch {
 				// Gone meanwhile, or not ours to signal after all.
 			}
 		}
-	}
+		const areGone = () => !pids.some((pid) => deps.alive(pid));
+		return pollWith(deps.clock, areGone, {
+			timeoutMs,
+			intervalMs: SURVIVOR_POLL_MS,
+			signal,
+		});
+	};
+
+	if (await stop(await survivors(), "SIGTERM", graceMs)) return;
+
+	// Awaited too: a killed process holds its ports until it is gone, so
+	// a `dev` started straight after `stop` would find them taken.
+	await stop(await survivors(), "SIGKILL", SURVIVOR_KILL_WAIT_MS);
 }

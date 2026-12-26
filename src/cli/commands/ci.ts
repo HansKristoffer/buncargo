@@ -1,13 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { typedSwitch, typedSwitchGroup } from "hanzio";
 import { CONTAINER_RUNTIME_SELECTIONS } from "../../container-runtime/names";
-import {
-	formatCheckSlotWait,
-	processCheckSlot,
-	withCheckSlot,
-} from "../../core/check-slots";
+import { inCheckSlot } from "../../core/check-slots";
 import { CI_PROJECT_SUFFIX } from "../../core/ports";
 import { printStream, RunOutput } from "../../core/process/run-output";
 import { prefixWidth } from "../../core/style";
@@ -19,8 +14,8 @@ import {
 	STDERR_OUTPUT,
 } from "../../environment";
 import { loadDevEnv } from "../../loader";
-import { resolveSelectedApps } from "../../planning";
-import type { AnyDevEnvironment, ExecResult, SeedOutcome } from "../../types";
+import { planStart, resolveSelectedApps } from "../../planning";
+import type { AnyDevEnvironment, ExecResult } from "../../types";
 import {
 	BASE_EXITS,
 	type CommandSpec,
@@ -32,16 +27,11 @@ import {
 import { CliError } from "../errors";
 import * as log from "../log";
 import { runForwardingSignals } from "../signal-forward";
+import { seedSelectionError } from "../validate-dev-start";
 
 const SCHEMA_MODES = ["migrate", "push"] as const;
 
-/**
- * Say who removed the stack when a step failed because it was gone.
- *
- * Before the teardown, which would otherwise be the only sign: Compose's "No
- * resource found to remove", long after the command failed on a refused
- * connection.
- */
+/** Say, before the teardown, who removed the stack when a step failed because it was gone. */
 async function reportContainerLoss(
 	env: Pick<AnyDevEnvironment, "explainMissingContainers">,
 ): Promise<void> {
@@ -151,16 +141,6 @@ const CI_SPEC = {
 	],
 } as const satisfies CommandSpec;
 
-/**
- * Local services in CI: start them, apply migrations and the seed with the
- * same config as local, check the migrations against the schema and start
- * apps when asked, run the command with the environment, tear down.
- *
- * Each run is its own stack, with its data on tmpfs: a CI run that leaves a
- * database behind leaks it into the next job on a reused runner, and one run
- * finishing must never take down another's. Returns the command's exit code,
- * the migration check's when it fails, or 0 when no command was given.
- */
 export const ciCommand = defineCommand({
 	spec: CI_SPEC,
 	exits: {
@@ -172,10 +152,9 @@ export const ciCommand = defineCommand({
 });
 
 /**
- * Run `work` with `console.log` writing to stderr: a wrapper's stdout is the
- * wrapped command's alone. The environment reports to its own output (see
- * `runCi`); this covers what reports past it, the container runtime and
- * Prisma. The command itself writes to the inherited file descriptor.
+ * A wrapper's stdout is the wrapped command's alone, so what the container
+ * runtime and Prisma print goes to stderr. The command itself writes to the
+ * inherited file descriptor.
  */
 async function withStatusOnStderr<T>(work: () => Promise<T>): Promise<T> {
 	const { log, info } = console;
@@ -210,9 +189,8 @@ async function runCi({
 	const schemaPush = values.schema === "push";
 	const migrateCheck = values["migrate-check"];
 
-	// A stack of its own, under a name no other run has, with its data in
-	// memory: tearing it down never reaches the checkout's dev database or
-	// another `ci` run's services, and a run killed outright leaves no volume.
+	// A stack of its own, its data in memory: the teardown must never reach the
+	// checkout's dev database or another `ci` run, and a killed run leaves no volume.
 	const checkout = await loadDevEnv({
 		containerRuntime: values.runtime,
 		profile: values.profile,
@@ -255,18 +233,35 @@ async function runCi({
 	const apps = values.apps === undefined ? [] : commaList(values.apps);
 	assertConfigured("app", apps, env.apps);
 
-	const afterApps = seed ? (pipeline.config.seed?.afterApps ?? []) : [];
-	if (afterApps.length > 0) {
-		const missingSeedServices = (
-			pipeline.config.seed?.requiredServices ?? []
-		).filter((name) => !services.includes(name));
-		if (missingSeedServices.length > 0) {
-			throw new CliError(
-				`--seed needs service(s) ${missingSeedServices.join(", ")}, which --services leaves out.`,
-			);
+	const seedConfig = pipeline.config.seed;
+	const afterApps = seed ? (seedConfig?.afterApps ?? []) : [];
+	const ciApps = [...new Set([...afterApps, ...apps])];
+	// No containers selected: the apps are prepared and started on their own.
+	const appOnly = services.length === 0 && ciApps.length > 0;
+
+	if (seed) {
+		if (!seedConfig) {
+			throw new CliError("--seed needs a seed block in your dev config.");
+		}
+		const { requiredServiceKeys } = planStart(
+			env.apps,
+			env.services,
+			appOnly ? { onlyApps: ciApps } : { onlyServices: services },
+		);
+		const error = seedSelectionError(
+			seedConfig,
+			requiredServiceKeys,
+			env,
+			resolveSelectedApps(env.apps, ciApps).apps,
+		);
+		// Its hints are about `dev`, where --apps picks the services.
+		if (error) {
+			throw new CliError(error.message, [
+				"Name the services it needs in --services, or leave --services out to start every one.",
+				"A seed that needs no service says so with seed.requiredServices: [].",
+			]);
 		}
 	}
-	const ciApps = [...new Set([...afterApps, ...apps])];
 
 	// Unless `docker.generatedFile` names one file for every stack.
 	const ownComposeFile =
@@ -290,6 +285,11 @@ async function runCi({
 		}
 
 		return result;
+	};
+
+	const seedFailed = async (exitCode: number): Promise<ExecResult> => {
+		await reportContainerLoss(env);
+		return exited(exitCode || 1);
 	};
 
 	/**
@@ -317,8 +317,7 @@ async function runCi({
 				});
 			} catch (error) {
 				if (!(error instanceof SeedFailedError)) throw error;
-				await reportContainerLoss(env);
-				return exited(error.exitCode || 1);
+				return await seedFailed(error.exitCode);
 			}
 
 			return await runCommand(signal);
@@ -332,11 +331,8 @@ async function runCi({
 	const stack = {
 		prepare: migrate || seed || schemaPush ? "all" : "containers",
 		schema: schemaPush ? "push" : "migrate",
-		// A hold, unlike a library run's keep-forever default: a run killed
-		// outright (`SIGKILL`) cannot tear down, and with no hold the sweep keeps
-		// its stack for as long as the checkout exists. Explicit, so a config's
-		// `autoShutdown: false`, which is about dev containers, does not keep a
-		// ci stack.
+		// So the sweep takes the stack of a run killed outright (`SIGKILL`).
+		// Explicit: a config's `autoShutdown: false` is about dev containers.
 		claim: { idleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS },
 		// This process tears the containers down itself, and a CI runner is
 		// thrown away after the job anyway.
@@ -344,16 +340,13 @@ async function runCi({
 	} as const;
 
 	// The teardown runs inside the signal scope: a second Ctrl-C, or the
-	// runner's SIGTERM after its SIGINT, arriving while the stack comes down
-	// would otherwise kill this process half way and leave the stack. The
-	// containers' own commands run in their own process group, so the
-	// terminal's signal does not reach them.
+	// runner's SIGTERM after its SIGINT, would otherwise kill it half way.
 	const run = () =>
 		runForwardingSignals(async (signal) => {
 			try {
-				// App-only CI (no containers selected): prepared over `ciApps` so
-				// their ports, extraPorts included, are probed.
-				if (services.length === 0 && ciApps.length > 0) {
+				// Prepared over `ciApps` so their ports, extraPorts included, are
+				// probed.
+				if (appOnly) {
 					try {
 						const prepared = await pipeline.prepare({
 							...stack,
@@ -363,6 +356,12 @@ async function runCi({
 							productionBuild: build,
 							signal,
 						});
+						if (
+							prepared.seed.kind === "ran" &&
+							prepared.seed.outcome.status === "failed"
+						) {
+							return await seedFailed(prepared.seed.outcome.result.exitCode);
+						}
 						return await runWithApps(prepared, ciApps, signal, false);
 					} finally {
 						await env.stop({ removeVolumes: true });
@@ -373,18 +372,15 @@ async function runCi({
 					services,
 					{
 						...stack,
-						// Forced: `seed.check` is for skipping a seed on a warm local
-						// database, and a CI database is never warm. When `seed.afterApps`
-						// is set, seeding runs inside the app session below instead.
+						// Forced: `seed.check` skips a seed on a warm database, and this
+						// one never is. With `seed.afterApps` the app session below seeds.
 						seed: seed && afterApps.length === 0 ? "force" : "skip",
 						after: { stop: { removeVolumes: true } },
 						signal,
 					},
 					async ({ seed: seeded }) => {
-						const failedSeed = seeded && seedFailure(seeded);
-						if (failedSeed) {
-							await reportContainerLoss(env);
-							return exited(failedSeed.exitCode || 1);
+						if (seeded?.status === "failed") {
+							return seedFailed(seeded.result.exitCode);
 						}
 
 						// Inside this stack, so the shadow database is thrown away with
@@ -429,28 +425,9 @@ async function runCi({
 
 	if (!values.slot) return run();
 
-	return withCheckSlot(["ci", ...command].join(" ").slice(0, 60), run, {
-		...processCheckSlot,
-		onWait: (wait) => console.error(formatCheckSlotWait(wait)),
-	});
+	return inCheckSlot(["ci", ...command], run);
 }
 
 function exited(exitCode: number): ExecResult {
 	return { exitCode, stdout: "", stderr: "" };
-}
-
-/** The seed's failed run, or undefined when it succeeded or had nothing to do. */
-function seedFailure(outcome: SeedOutcome): ExecResult | undefined {
-	return typedSwitch(outcome, "status", {
-		"not-configured": () => {
-			throw new CliError("--seed needs a seed block in your dev config.");
-		},
-		...typedSwitchGroup(
-			outcome,
-			"status",
-			["not-needed", "succeeded"],
-			() => undefined,
-		),
-		failed: (failed) => failed.result,
-	});
 }

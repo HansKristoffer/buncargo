@@ -135,10 +135,8 @@ export function resolveHealthcheck(
 			],
 			...DEFAULT_HEALTHCHECK_SETTINGS,
 		}),
-		// A TCP connect is what buncargo's own readiness poll does from the host
-		// (`isTcpPortOpen`). There is no portable in-container equivalent, since `nc`
-		// and `/dev/tcp` are both missing from common base images, so emit no
-		// compose healthcheck rather than the preset's, which the caller opted out of.
+		// buncargo polls the port from the host. Common base images have neither
+		// `nc` nor `/dev/tcp`, so there is no healthcheck to give Compose.
 		tcp: () => undefined,
 	});
 }

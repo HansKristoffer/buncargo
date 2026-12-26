@@ -1,73 +1,80 @@
-import { beforeEach, describe, expect, it } from "bun:test";
-import {
-	barDecline,
-	isBarOfferDisabled,
-	isBarSupported,
-} from "../core/menubar";
-import {
-	canPromptFirstRun,
-	claimFirstRunPrompt,
-	resetFirstRunPrompt,
-} from "../core/prompt";
-import { NOT_CI, useTempHome, withEnv } from "../core/test-env.testing";
+import { describe, expect, it, spyOn } from "bun:test";
+import { readBarCheckCache, writeBarCheckCache } from "../core/bar-update";
+import type { BarRelease } from "../core/menubar";
+import { REGISTRY_VERSION } from "../core/run-registry";
+import { useTempHome } from "../core/test-env.testing";
+import { updateBar } from "./bar-offer";
 
 useTempHome();
 
-beforeEach(() => {
-	resetFirstRunPrompt();
-});
+const release = { version: "9.0.0", zipUrl: "https://zip" };
 
-describe("the menu bar offer's gates", () => {
-	it("is macOS only", () => {
-		expect(isBarSupported("darwin")).toBe(true);
-		expect(isBarSupported("linux")).toBe(false);
-		expect(isBarSupported("win32")).toBe(false);
+/** `updateBar` over a stand-in GitHub and installer, and what it asked of them. */
+async function update(
+	registryVersion: number,
+	outcome: "installs" | "refuses" | "offline",
+) {
+	const fetches: unknown[] = [];
+	const installs: (BarRelease | undefined)[] = [];
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
+	const installed = { path: "/bar.app", version: "1.0.0", registryVersion };
+	const run = updateBar(installed, new AbortController().signal, {
+		fetchLatestBarRelease: async () => {
+			fetches.push(release);
+			if (outcome === "offline") throw new Error("offline");
+			return release;
+		},
+		installBar: async (_signal, asked) => {
+			installs.push(asked);
+			if (outcome === "refuses") throw new Error("reads runs.json v0");
+			return { path: "/bar.app", version: release.version };
+		},
+	});
+	const failed = await run.then(
+		() => false,
+		() => true,
+	);
+	const warnings = warn.mock.calls.length;
+	warn.mockRestore();
+	return { failed, fetches: fetches.length, installs, warnings };
+}
+
+describe("updateBar", () => {
+	const old = REGISTRY_VERSION - 1;
+
+	it("installs the release it fetched when the app cannot read runs.json, whatever the cache says", async () => {
+		writeBarCheckCache({ checkedAt: new Date().toISOString() });
+		const { fetches, installs } = await update(old, "installs");
+		expect(fetches).toBe(1);
+		expect(installs).toEqual([release]);
 	});
 
-	it("is off in CI and behind BUNCARGO_BAR=0", () => {
-		expect(isBarOfferDisabled({ CI: "true" })).toBe(true);
-		expect(isBarOfferDisabled({ GITHUB_ACTIONS: "true" })).toBe(true);
-		expect(isBarOfferDisabled({ BUNCARGO_BAR: "0" })).toBe(true);
-		expect(isBarOfferDisabled({})).toBe(false);
+	it("tries a refused release again only after an hour", async () => {
+		expect(await update(old, "refuses")).toMatchObject({ warnings: 1 });
+		expect(await update(old, "refuses")).toMatchObject({
+			fetches: 0,
+			installs: [],
+			warnings: 0,
+		});
+
+		const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+		writeBarCheckCache({ checkedAt: hourAgo, updateFailed: true });
+		expect((await update(old, "refuses")).installs).toHaveLength(1);
 	});
 
-	it("remembers a decline until it is reset", () => {
-		expect(barDecline.has()).toBe(false);
-		barDecline.persist();
-		expect(barDecline.has()).toBe(true);
-		barDecline.clear();
-		expect(barDecline.has()).toBe(false);
+	it("says and remembers nothing when offline", async () => {
+		expect(await update(old, "offline")).toMatchObject({
+			failed: true,
+			installs: [],
+			warnings: 0,
+		});
+		expect(readBarCheckCache()).toBeUndefined();
 	});
 
-	// A fresh machine can hit the named-hosts setup and this offer in one run.
-	// Stacking two setup questions is the onboarding buncargo avoids elsewhere.
-	it("lets only one first-run prompt fire per run", () => {
-		expect(claimFirstRunPrompt()).toBe(true);
-		expect(claimFirstRunPrompt()).toBe(false);
-		resetFirstRunPrompt();
-		expect(claimFirstRunPrompt()).toBe(true);
-	});
-
-	it("prompts only at a terminal outside CI", async () => {
-		const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
-		const setTerminal = (stdin: boolean, stdout: boolean) => {
-			process.stdin.isTTY = stdin;
-			process.stdout.isTTY = stdout;
-		};
-
-		try {
-			await withEnv(NOT_CI, () => {
-				setTerminal(true, true);
-				expect(canPromptFirstRun()).toBe(true);
-				setTerminal(false, true);
-				expect(canPromptFirstRun()).toBe(false);
-			});
-			await withEnv({ ...NOT_CI, CI: "true" }, () => {
-				setTerminal(true, true);
-				expect(canPromptFirstRun()).toBe(false);
-			});
-		} finally {
-			setTerminal(tty.stdin, tty.stdout);
-		}
+	it("only remembers a hint for an app that can read runs.json", async () => {
+		const first = await update(REGISTRY_VERSION, "installs");
+		expect(first).toMatchObject({ fetches: 1, installs: [] });
+		expect(readBarCheckCache()?.hintedVersion).toBe("9.0.0");
+		expect((await update(REGISTRY_VERSION, "installs")).fetches).toBe(0);
 	});
 });

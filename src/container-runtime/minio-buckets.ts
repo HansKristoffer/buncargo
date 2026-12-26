@@ -119,7 +119,6 @@ async function s3Call(
 	const deadline = performance.now() + input.readyTimeoutMs;
 
 	for (let attempt = 0; ; attempt++) {
-		signal?.throwIfAborted();
 		const headers = signS3Request({ ...input, now: new Date() });
 		if (body !== undefined) headers["content-type"] = "application/json";
 

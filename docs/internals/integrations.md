@@ -8,8 +8,7 @@ User-facing guide: [integrations](../integrations.md) and the integration option
 before validation. It composes hooks (the config's first), appends checks, and is idempotent (a
 symbol marks an applied config).
 
-- Core reaches an integration only through its hooks (`appEnv`, `onAppReady`, `secretScopes`,
-  `describeApp`, `bannerHint`, `describe`, `exportEnv`, `setupChecks`, `commands`). Expo lives
+- Core reaches an integration only through the hooks of the `BuncargoIntegration` type. Expo lives
   entirely there: without `expo()` no app is Expo.
 - A profile's `integrations` is applied by `mergeProfileIntegrations` before validation: `false`
   drops all, an array replaces by `name` and appends, and an object of options rebuilds each named
@@ -71,7 +70,6 @@ are the services one provides.
   stops the containers by the entry's `composeProject` through the Docker adapter (stopped, never
   removed: volumes stay). Docker only: no integration CLI runs on Apple's runtime.
 - `stop` refuses one external service (exit 3) and runs the stacks when stopping the whole run.
-- A buncargo that predates stacks retires a stack-only entry at once, leaving the stack running.
 
 A stack's containers must carry `com.docker.compose.project` = `externalStackProjectName(projectName)`
 (`core/ports.ts`). `classifyPortOccupant` reads that label as this run's, which is the whole
@@ -177,8 +175,8 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
 - `appEnv` runs on every spawn and also in read-only commands (`buncargo env --app=firebase`,
   `secrets ls`) and in other processes of the checkout (`buncargo run` of a task borrowing the app's
   env). So it writes nothing but the `PATH` shims, rewrites a shim only when its content changed,
-  never removes one, and never makes the project link or marker (`beforeServers` does). The shims
-  are the one write because no hook runs on a respawn, and the egress proxy's port is the spawn's.
+  never removes one, and never makes the project link or marker (`beforeApp` does). The shims are
+  written per spawn because the egress proxy's port is the spawn's.
 - Each shim kind (`bin/guard/` for `node` and `npm`, `bin/jvm/` for `java`) has its own directory,
   on `PATH` only when it applies. The `node` shim execs the `node` first on the app's `PATH` without
   the shim directories (the chosen Node under `node: "project"`), and acts only when
@@ -190,18 +188,10 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
   `functionsEnv` writing the uppercase proxy variables last into the `.env` (firebase-tools refuses
   a lowercase key, so `grpc_proxy` cannot go there). A `.env` kept by `keepOnExit` is rewritten
   without them on `afterServersStop`: it outlives the proxy, and a deploy would upload it.
-- `javaHeap` and `javaFlags` (default `["-XX:ActiveProcessorCount=2", "-XX:TieredStopAtLevel=1"]`,
-  opt-out with `javaFlags: false`) go through the `java` shim as arguments, never an option variable
-  (the shim's header says why). Under `javaHeap: "auto"` or a per-emulator object, the shim inspects
-  its arguments to choose `-Xmx` per emulator (`1g..2g` for Firestore, `512m` for Pub/Sub, Storage
-  and Realtime Database under `"auto"`). A `-Xmx` or matching `-XX:` flag in `JAVA_TOOL_OPTIONS`,
-  `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS` or the caller's own arguments still wins, checked when the shim
-  runs, since the app's own env may set one. The Pub/Sub launcher runs `$JAVA_HOME/bin/java` when
-  `JAVA_HOME` is set, so then its heap and `javaFlags` also go into `CLOUD_PUBSUB_EMULATOR_OPTS`
-  (respecting `JAVA_OPTS` and the JVM option variables). Without a shim (Windows, no `java` on `PATH`)
-  only the fallback heap uses `JAVA_TOOL_OPTIONS`, `Picked up …` included. A `JAVA_HOME` without a
-  `bin/java` is cleared for the app, since a stale one breaks the Pub/Sub and Firestore emulators even
-  with a working `java` on `PATH`.
+- `javaHeap` and `javaFlags` reach the JVMs as arguments through the `java` shim, never an option
+  variable (`path-shims.ts` says why; `jvm.ts` picks the heap). The Pub/Sub launcher bypasses `PATH`
+  when `JAVA_HOME` is set, so they also go into `CLOUD_PUBSUB_EMULATOR_OPTS`. A `JAVA_HOME` without a
+  `bin/java` is cleared for the app, since it breaks emulators even with a working `java` on `PATH`.
 - `isolateCredentials` cannot hide gcloud's application default credentials: google-auth-library
   reads `$HOME/.config/gcloud/application_default_credentials.json` whatever `CLOUDSDK_CONFIG` says,
   and the CLI refreshes them at `oauth2.googleapis.com` on every start. Only another `HOME` would
@@ -217,13 +207,11 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
 
 ### Functions builds, reloads and the watch
 
-- `functionsBuild` runs in `beforeApp` (initial start only, not respawns) before the `.env` is
-  written: a build that empties its output folder (`nx build`) would take it. Because Firebase uses
-  `beforeApp` instead of `hooks.beforeServers`, it never blocks container/app overlap. When
-  `functionsBuild.watch.paths` are configured and their mtime/size fingerprint matches the last
-  successful build stamp (`firebase-functions-build.stamp.json`) with output present, the initial
-  build is skipped. The functions' source folder is never watched: the build and the `.env` write
-  into it and would trigger the next build.
+- `functionsBuild` runs in `beforeApp` (initial start only) before the `.env` is written: a build that
+  empties its output folder (`nx build`) would take it. It is skipped when the files under
+  `watch.paths` hash the same as at the last successful build and the output is present. The
+  functions' source folder is never watched: the build and the `.env` write into it and would trigger
+  the next build.
 - A restart of the `firebase` app calls `beforeApp({ respawn: true })`, which cleans stale hub
   locators and `fire_emu_*.sock` without rerunning `functionsBuild`: the watch keeps the bundle
   current while the run lives. An edit between the old process's exit and the new one's readiness
@@ -243,8 +231,7 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
   kernel cwds that the port-owner and leftover checks match. The link goes under `/tmp` when
   `TMPDIR` resolves through a hidden folder. An emptying rebuild deletes the watched folder, after
   which chokidar sees nothing more: `watch.command` must keep the output folder.
-- Core knows nothing of Firebase's boot: `firebaseMilestones` turns firebase-tools' own lines into
-  milestones, which is how `restart --wait` and `wait --step` follow it. Reloads run side by side and
+- `firebaseMilestones` turns firebase-tools' own lines into milestones. Reloads run side by side and
   a multi-second build starts a reload of the old bundle mid-build, so "functions reloaded" comes
   from `reload-tracker.ts`'s timing rule, not the first "Loaded" line after a build.
 
@@ -259,10 +246,9 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
   a config that defines `apps.firebase` itself: that app never gets the flag, and the inspector row
   would name a port nothing listens on. The command is built with base ports, so the flag reads
   `$FIREBASE_FUNCTIONS_INSPECTOR_PORT`, set per spawn by `appEnv`.
-- Without `inspectFunctions`, firebase-tools starts one worker per function and never retires one,
-  and logs nothing per worker, so the hint is a `doctor` check (`worker-check.ts`, `fast: false`, so
-  `dev` never runs it). Its registry, process-table and path imports stay inside `check()`, off
-  `buncargo/firebase`'s config load.
+- Without `inspectFunctions`, firebase-tools starts one worker per function, never retires one and
+  logs nothing per worker, so the hint is a `doctor` check (`worker-check.ts`, `fast: false`). Its
+  registry and process-table imports stay inside `check()`, off `buncargo/firebase`'s config load.
 - `--export-on-exit` runs on the first signal; a second one more than 100 ms later skips the export
   and the Functions emulator's 60 s queue flush. `stopAgain` on `Shutting down emulators.` therefore
   comes after the export in every supported version. The CLI must run directly, not through

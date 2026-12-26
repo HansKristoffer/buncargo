@@ -20,7 +20,6 @@ struct TailnetMachinesView: View {
                 }
             }
         }
-        .onAppear { store.refresh() }
     }
 }
 
@@ -30,12 +29,12 @@ private struct TailnetRunRow: View {
     let peer: TailnetPeer
 
     private func appURL(_ app: RunApp) -> String? {
-        Tailnet.reachableURL(named: app.openUrl ?? app.url, loopback: app.loopbackUrl, at: peer.address)
+        Tailnet.reachableURL(named: app.openUrl, loopback: app.loopbackUrl, at: peer.address)
     }
 
     var body: some View {
         EnvironmentRow(title: run.title, subtitle: run.subtitle, status: run.state) {
-            if let primary = run.primary, primary.state != .stopped, let url = appURL(primary) {
+            if let primary = run.primary, primary.status != .stopped, let url = appURL(primary) {
                 Button("Open") { Actions.open(url) }
                     .font(.system(size: 11))
                     .help("Open \(primary.name) on \(peer.name)")
@@ -45,7 +44,7 @@ private struct TailnetRunRow: View {
                 if !run.apps.isEmpty {
                     TargetSectionHeading(title: "APPS")
                     ForEach(run.apps) { app in
-                        row(app.name, app.state, appURL(app), openable: true, tablePlus: nil)
+                        row(app.name, app.status, appURL(app), openable: true, tablePlus: nil)
                     }
                 }
                 if !run.services.isEmpty {

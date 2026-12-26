@@ -177,7 +177,7 @@ async function typecheck({
 			// Interrupted: the signal's exit code says so.
 			if (!signal.aborted) throw error;
 		}
-		return { exitCode, stdout: "", stderr: "" };
+		return { exitCode };
 	});
 }
 

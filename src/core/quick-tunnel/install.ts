@@ -24,9 +24,7 @@ const cloudflaredNotice = `
 
 const LINUX_URL: Partial<Record<NodeJS.Architecture, string>> = {
 	arm64: "cloudflared-linux-arm64",
-	arm: "cloudflared-linux-arm",
 	x64: "cloudflared-linux-amd64",
-	ia32: "cloudflared-linux-386",
 };
 
 const MACOS_URL: Partial<Record<NodeJS.Architecture, string>> = {
@@ -42,12 +40,8 @@ const MACOS_URL: Partial<Record<NodeJS.Architecture, string>> = {
 const PINNED_SHA256: Record<string, string> = {
 	"2026.3.0/cloudflared-linux-arm64":
 		"0755ba4cbab59980e6148367fcf53a8f3ec85a97deefd63c2420cf7850769bee",
-	"2026.3.0/cloudflared-linux-arm":
-		"ca16ed5253373846f7d366d591669d0e868e0724e35599abad2c8b2bc2340cfa",
 	"2026.3.0/cloudflared-linux-amd64":
 		"4a9e50e6d6d798e90fcd01933151a90bf7edd99a0a55c28ad18f2e16263a5c30",
-	"2026.3.0/cloudflared-linux-386":
-		"7d59f6ef7b4c255edd88187c74d2b4ecd895b6f5c4aca2cae0c4411eacebcbbd",
 	"2026.3.0/cloudflared-darwin-arm64.tgz":
 		"2aae4f69b0fc1c671b8353b4f594cbd902cd1e360c8eed2b8cad4602cb1546fb",
 	"2026.3.0/cloudflared-darwin-amd64.tgz":

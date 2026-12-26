@@ -12,10 +12,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
   direction is one-way: the daemon must never import the client, which reaches for the service
   manifest and the container runtimes. That split keeps `dist/hostsd.js` small;
   `src/architecture.test.ts` enforces it.
-- The service executes one root-owned file, `/usr/local/libexec/buncargo/hostsd-<version>.js`
-  (`daemon-bundle.ts`), never `dist/cli/bin.js`: that is code-split across sibling chunks, vanishes
-  when a project reinstalls dependencies, and macOS denies a root daemon any path under
-  `~/Documents`. A root-owned copy also stops root executing a user-writable file.
+- The service runs one root-owned file, `/usr/local/libexec/buncargo/hostsd-<version>.js`, never the
+  code-split CLI in a project's `node_modules` (`daemon-bundle.ts` says why).
 - The daemon runs as root under launchd/systemd with a minimal `PATH` and no `HOME`;
   `privilegedDaemonEnv` injects `HOME` and `SUDO_*` so it reads the installing user's `~/.buncargo`
   and chowns what it writes back to them.
@@ -27,8 +25,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
   writes lines of anyone's choosing into the hosts file.
 - `ensureHostsDaemonRunning` never starts a daemon itself: under `SO_REUSEPORT` a user-level one
   binds `:443` *successfully* beside the service and the two answer from separate route maps at
-  random. The foreground `hosts daemon` refuses to start beside a live one; the service path does
-  not (under `KeepAlive` an exit is just respawned).
+  random. The foreground `hosts daemon` refuses to start while one answers on `:443`; the
+  service path does not (under `KeepAlive` an exit is just respawned).
 - The daemon counts proxied requests per checkout for detached runs' idle limit
   (`proxy-activity.ts`): a map write per request, a file merge at most once a minute.
 
@@ -127,7 +125,7 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 - `syncHostsFile`, and the privileged runner's `writeFile`, write through a temp file and rename:
   every name resolution on the machine reads `/etc/hosts`, including the system's own `localhost`
   entry, and truncating in place (as `writeFileSync` or `sudo cp` do) opens a window with none.
-- Named hosts use `configuredPrimaryApp`, which never infers: inferring an owner for the bare
+- Named hosts read `options.primaryApp` and never infer it: inferring an owner for the bare
   `myapp.localhost` silently moves a name people have bookmarked.
 
 ## Reloading
@@ -136,8 +134,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
   per route change would drop every proxied websocket whenever an app registers or expires. This
   rule lives in `createHostsReloader`, tested with injected edges.
 - A `reload()` throw must never escape `runHostsDaemon`: `KeepAlive` would respawn it forever.
-  Failures go to `/var/log/buncargo-hosts.log` and retry on a backoff capped at 5s (a reload is a
-  file read; a longer cap delays every project over one project's problem).
+  Failures go to `/var/log/buncargo-hosts.log`, throttled to one line a minute, and retry on the next
+  1s poll (a reload is a file read; backing off delays every project over one project's problem).
 - A rebind binds the replacement **before** stopping the old listener, under `SO_REUSEPORT`, so no
   window exists where `:443` refuses and a CLI health probe reports the daemon down. A failed bind
   leaves the previous listener serving and the next reload retries.
@@ -154,9 +152,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 
 ## Health
 
-- A run that finds an installed, current unit not answering polls health for 2s before falling
-  back: the daemon is briefly down after its own stall exit, another project's reinstall, and at
-  login, and a run cannot attach later because its apps' environments are fixed at spawn.
+- A run polls an installed but silent daemon for 2s before falling back, because it cannot attach
+  later: its apps' environments are fixed at spawn.
 - `readProxyHealth` validates the health body over HTTPS, not just the status: an early return on
   any 200 would hand the flow to whatever else listens on `:443`. Never gate it on `routes > 0`;
   the daemon binds before any route exists.

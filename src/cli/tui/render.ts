@@ -158,23 +158,19 @@ function renderSidebarNotice(
 	width: number,
 	maxHeight: number,
 ): string[] {
-	if (width < 12) return [];
-
-	const margin = width >= 16 ? " " : "";
-	const innerWidth = width - margin.length * 2 - 2;
-	const pad = innerWidth >= 6 ? " " : "";
-	const contentWidth = Math.max(1, innerWidth - pad.length * 2);
+	// A margin and a border on each side, then a column of padding inside them.
+	const innerWidth = width - 4;
+	const contentWidth = innerWidth - 2;
 	const border = notice.tone === "connected" ? pc.cyan : pc.yellow;
 	const glyph = border(notice.tone === "connected" ? "●" : "○");
 
 	const rule = (left: string, right: string) => {
 		const line = border(`${left}${"─".repeat(innerWidth)}${right}`);
-		return fit(`${margin}${line}${margin}`, width);
+		return fit(` ${line} `, width);
 	};
 	const boxRow = (content: string) => {
 		const side = border("│");
-		const inner = `${pad}${fit(content, contentWidth)}${pad}`;
-		return fit(`${margin}${side}${inner}${side}${margin}`, width);
+		return fit(` ${side} ${fit(content, contentWidth)} ${side} `, width);
 	};
 	const top = [rule("┌", "┐"), boxRow(`${glyph} ${pc.bold(notice.title)}`)];
 	const { key, label } = notice.action;
@@ -219,23 +215,23 @@ function renderSidebarEntry(
 	// the rest, so a long failure detail never crushes it to `…` or clips `!`.
 	const minNameCols = Math.min(
 		Bun.stringWidth(entry.name),
-		Math.max(4, Math.floor((width - 5) / 2)),
+		Math.floor((width - 5) / 2),
 	);
-	const label = truncate(rawLabel, Math.max(0, width - 5 - minNameCols));
+	const label = truncate(rawLabel, width - 5 - minNameCols);
 	const right = `${pc.dim(label)}${mark}`;
 	const rightWidth = Bun.stringWidth(right);
-	const displayName = truncate(entry.name, Math.max(1, width - 4 - rightWidth));
+	const displayName = truncate(entry.name, width - 4 - rightWidth);
 	let name = colorizeName(displayName);
 	if (active) name = displayName;
 	else if (state === "off") name = pc.dim(displayName);
 	const left = ` ${GLYPH[state]} ${name}`;
-	const gap = Math.max(1, width - Bun.stringWidth(left) - rightWidth);
+	const gap = width - Bun.stringWidth(left) - rightWidth;
 	return sidebarRow(`${left}${" ".repeat(gap)}${right}`, active, width);
 }
 
 /**
- * Compute the sidebar's rendered rows, updated scroll offset, and row hit-testing
- * from one layout pass so mouse clicks never drift from scrolled or grouped rows.
+ * The sidebar's rows, scroll offset and row hit-testing in one pass, so clicks
+ * never drift from scrolled or grouped rows. `width` is at least 18 (`sidebarWidth`).
  */
 export function layoutSidebar(
 	entries: readonly SidebarEntry[],
@@ -274,7 +270,7 @@ export function layoutSidebar(
 	const visible = items.slice(offset, offset + slotsAt(offset));
 	const hasBelow = offset + visible.length < items.length;
 	const ruleWith = (arrow: string) =>
-		`${pc.dim("─".repeat(Math.max(0, width - 2)))}${pc.yellow(arrow)} `;
+		`${pc.dim("─".repeat(width - 2))}${pc.yellow(arrow)} `;
 
 	const rows = [
 		sidebarRow(
@@ -296,7 +292,7 @@ export function layoutSidebar(
 	rows.length = listRows;
 	if (hasBelow && listHeight < 2 && listRows > 0) {
 		// No row to spare for it: over the end of the last one.
-		const last = Bun.sliceAnsi(rows[listRows - 1], 0, Math.max(0, width - 2));
+		const last = Bun.sliceAnsi(rows[listRows - 1], 0, width - 2);
 		rows[listRows - 1] = fit(`${last} ${pc.yellow("▼")}`, width);
 	}
 
@@ -327,14 +323,10 @@ const EDGE_INSET = 3;
 const MAX_WORD = 12;
 
 /**
- * How an app row continues on the next one, if the app wrapped it there
- * itself: Ink and other wrappers break with real newlines, which the terminal
- * cannot tell from the app's own. A greedy wrapper breaks only when the next
- * word does not fit, so a row continues when its text, a space and the next
- * row's first word would not fit the pane (less a border and padding). A word
- * wider than a row, like a URL, was cut and continues without the space. The
- * terminal cannot say which apps wrap themselves, so this is a heuristic: a
- * line that really ends near the edge can still be joined to the next.
+ * How an app row continues on the next one, if the app wrapped it there itself
+ * (Ink breaks with real newlines): its next word would not have fit, and a cut
+ * word, like a URL, continues without the space. A heuristic: a line that
+ * really ends near the edge can still be joined to the next.
  */
 export function wrapJoint(
 	row: string,
@@ -391,67 +383,46 @@ export function highlightMatches(
 	const plain = Bun.stripANSI(row);
 	const lowerPlain = plain.toLowerCase();
 	const lowerQuery = query.toLowerCase();
-	if (!lowerPlain.includes(lowerQuery)) return row;
-
-	const spans: Array<[number, number]> = [];
-	let pos = 0;
-	while (pos <= lowerPlain.length - lowerQuery.length) {
-		const idx = lowerPlain.indexOf(lowerQuery, pos);
-		if (idx < 0) break;
-		const startCol = Bun.stringWidth(plain.slice(0, idx));
-		const endCol =
-			startCol + Bun.stringWidth(plain.slice(idx, idx + query.length));
-		if (endCol > startCol) spans.push([startCol, endCol]);
-		pos = idx + Math.max(1, lowerQuery.length);
-	}
-	if (spans.length === 0) return row;
 
 	let out = "";
 	let cursor = 0;
-	for (const [start, end] of spans) {
-		if (start > cursor) out += Bun.sliceAnsi(row, cursor, start);
+	const next = (from: number) => lowerPlain.indexOf(lowerQuery, from);
+	for (let idx = next(0); idx >= 0; idx = next(idx + lowerQuery.length)) {
+		const start = Bun.stringWidth(plain.slice(0, idx));
+		const matchWidth = Bun.stringWidth(plain.slice(idx, idx + query.length));
+		if (matchWidth === 0) continue;
+
 		// Preserve inner SGR attributes (especially SGR 8 concealed text) while
 		// overriding foreground/background to yellow-bg/black-fg.
+		const end = start + matchWidth;
 		const matchStyled = Bun.sliceAnsi(row, start, end).replace(
 			// biome-ignore lint/suspicious/noControlCharactersInRegex: SGR sequences
 			/\u001b\[[0-9;]*m/g,
 			"$&\u001b[43;30m",
 		);
-		out += `\u001b[43;30m${matchStyled}\u001b[49;39m`;
+		out += `${Bun.sliceAnsi(row, cursor, start)}\u001b[43;30m${matchStyled}\u001b[49;39m`;
 		cursor = end;
 	}
-	if (cursor < width) out += Bun.sliceAnsi(row, cursor, width);
-	return fit(out, width);
+	return cursor === 0
+		? row
+		: fit(out + Bun.sliceAnsi(row, cursor, width), width);
 }
 
 /**
- * Split the body into rows, keeping display columns relative to the whole
- * line for selection. A narrow pane may have room only for the prefix on
- * the first row.
+ * The body in rows, with display columns relative to the whole line for
+ * selection. In a narrow pane the first row may hold only the prefix.
  */
 function wrapTextSegments(
 	plainText: string,
 	prefixWidth: number,
 	firstCols: number,
 	contCols: number,
-	limit: number,
 ) {
 	const chunks: Array<{ text: string; start: number; end: number }> = [];
 	let offset = 0;
 	let start = 0;
 	let end = prefixWidth;
 	let budget = firstCols;
-
-	// Printable ASCII uses one cell per character. Jump directly to the
-	// visible continuations of a long line, preserving the last partial row.
-	const capacity = firstCols + (limit - 1) * contCols;
-	if (plainText.length > capacity && !/[^\x20-\x7e]/.test(plainText)) {
-		const hidden = Math.ceil((plainText.length - capacity) / contCols);
-		offset = firstCols + (hidden - 1) * contCols;
-		start = prefixWidth + offset;
-		end = start;
-		budget = contCols;
-	}
 
 	do {
 		const rest = plainText.slice(offset);
@@ -581,7 +552,6 @@ export function layoutOverview(
 			prefixWidth,
 			firstBodyCols,
 			contBodyCols,
-			remaining,
 		);
 		const firstVisible = Math.max(0, segments.length - remaining);
 		for (let r = segments.length - 1; r >= firstVisible; r--) {

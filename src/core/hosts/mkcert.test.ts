@@ -1,11 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { withFileLock } from "../file-lock";
-import { fakeBinary, useTempDirs, useTempHome } from "../test-env.testing";
+import {
+	fakeBinary,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../test-env.testing";
 import { certificateShortfall } from "./certificate-inspect";
 import {
+	getCaPath,
 	linuxTrustAnchorPath,
 	mintCert,
 	verifyCertFailureTrust,
@@ -49,6 +55,34 @@ describe("certificateShortfall", () => {
 				now,
 			),
 		).toEqual({ kind: "expiring", validTo });
+	});
+});
+
+describe("getCaPath", () => {
+	const home = useTempHome();
+
+	it("follows mkcert: CAROOT, then XDG_DATA_HOME, then the platform's directory", async () => {
+		const platformDir =
+			process.platform === "darwin"
+				? "Library/Application Support"
+				: ".local/share";
+		const cas = ["ca", "xdg/mkcert", `${platformDir}/mkcert`].map((dir) =>
+			join(home(), dir, "rootCA.pem"),
+		);
+		for (const pem of cas) {
+			mkdirSync(dirname(pem), { recursive: true });
+			writeFileSync(pem, "");
+		}
+		const found = (CAROOT: string, XDG_DATA_HOME: string) =>
+			withEnv({ CAROOT, XDG_DATA_HOME }, async () => getCaPath());
+
+		expect([
+			await found(join(home(), "ca"), join(home(), "xdg")),
+			await found("", join(home(), "xdg")),
+			await found("", ""),
+		]).toEqual(cas);
+		// mkcert looks in one place, so neither does this fall through.
+		expect(await found(join(home(), "gone"), "")).toBeUndefined();
 	});
 });
 

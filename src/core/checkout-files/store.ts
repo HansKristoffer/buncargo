@@ -234,7 +234,7 @@ function tryTakeLock(lockDir: string, host: string): boolean {
 		return false; // released between the mkdir and the stat
 	}
 	if (isLockStale(holder, mtime, Date.now(), host, isProcessAlive)) {
-		// ponytail: two processes breaking the same stale lock can race, one
+		// Two processes breaking the same stale lock can race, one
 		// removing the lock the other just took. Both hold it for milliseconds
 		// and every write is a rename, so the cost is a lost update, not a
 		// torn file.
@@ -256,13 +256,10 @@ export async function withStoreLock<T>(
 	const lockDir = join(dir, ".lock");
 	const host = hostname();
 
-	// The first attempt is synchronous, so an uncontended body starts at once.
-	const taken =
-		tryTakeLock(lockDir, host) ||
-		(await pollUntil(() => tryTakeLock(lockDir, host), {
-			timeoutMs,
-			intervalMs: 20,
-		}));
+	const taken = await pollUntil(() => tryTakeLock(lockDir, host), {
+		timeoutMs,
+		intervalMs: 20,
+	});
 	if (!taken) {
 		const holder = readOwner(lockDir);
 		throw new Error(

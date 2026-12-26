@@ -84,10 +84,11 @@ export function validateDevStart(
 	}
 }
 
-/** A typo in `--apps` names the apps it could have meant. */
+/** A typo in an app name from `source` (`--apps`) names the apps it could have meant. */
 export function assertConfiguredApps(
 	configured: readonly string[],
 	requested: readonly string[],
+	source: string,
 ): void {
 	const unknown = requested.filter((name) => !configured.includes(name));
 	if (unknown.length === 0) return;
@@ -96,10 +97,11 @@ export function assertConfiguredApps(
 	const hint =
 		configured.length > 0
 			? `Configured apps: ${configured.join(", ")}`
-			: "This config has no apps; run without --apps to start its services.";
-	throw new CliError(`Unknown app${plural} in --apps: ${unknown.join(", ")}.`, [
-		hint,
-	]);
+			: `This config has no apps; run without ${source}.`;
+	throw new CliError(
+		`Unknown app${plural} in ${source}: ${unknown.join(", ")}.`,
+		[hint],
+	);
 }
 
 /**

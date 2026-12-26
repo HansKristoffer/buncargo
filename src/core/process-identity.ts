@@ -1,34 +1,14 @@
-import { readFile } from "node:fs/promises";
 import { execAsync } from "./process/exec";
-import { isProcessAlive } from "./process/lifecycle";
 import {
-	birthFromStat,
 	encodeBirths,
 	isLivePid,
+	ownerHolds,
 	parsePsBirths,
 	type RecordedOwner,
 	readProcessIdentities,
 	wantedPids,
 } from "./process-identity-sync";
 import { recordStartupMetric } from "./startup-metrics";
-
-export { readProcessIdentities };
-
-async function linuxBirthAsync(
-	pid: number,
-	signal?: AbortSignal,
-): Promise<string | undefined> {
-	try {
-		const stat = await readFile(`/proc/${pid}/stat`, {
-			encoding: "utf8",
-			signal,
-		});
-		return birthFromStat(stat);
-	} catch {
-		signal?.throwIfAborted();
-		return undefined;
-	}
-}
 
 async function psBirthsAsync(
 	pids: readonly number[],
@@ -58,24 +38,12 @@ export async function readProcessIdentitiesAsync(
 	signal?: AbortSignal,
 ): Promise<Map<number, string>> {
 	signal?.throwIfAborted();
+	// `/proc` reads never leave the kernel; only macOS's `ps` is worth awaiting.
+	if (process.platform === "linux") return readProcessIdentities(pids);
+
 	const wanted = wantedPids(pids);
 	if (wanted.length === 0) return new Map();
-
-	const births =
-		process.platform === "linux"
-			? new Map(
-					(
-						await Promise.all(
-							wanted.map(async (pid) => {
-								const birth = await linuxBirthAsync(pid, signal);
-								return birth === undefined ? [] : [[pid, birth] as const];
-							}),
-						)
-					).flat(),
-				)
-			: await psBirthsAsync(wanted, signal);
-	signal?.throwIfAborted();
-	return encodeBirths(births);
+	return encodeBirths(await psBirthsAsync(wanted, signal));
 }
 
 export async function readProcessIdentityAsync(
@@ -93,11 +61,6 @@ export function readProcessIdentity(pid: number): string | undefined {
 let currentIdentity: string | undefined;
 
 /** The current process cannot change birth identity during its lifetime. */
-export function readCurrentProcessIdentity(): string | undefined {
-	currentIdentity ??= readProcessIdentity(process.pid);
-	return currentIdentity;
-}
-
 export async function readCurrentProcessIdentityAsync(
 	signal?: AbortSignal,
 ): Promise<string | undefined> {
@@ -107,10 +70,8 @@ export async function readCurrentProcessIdentityAsync(
 }
 
 /**
- * Whether `pid` is still the process that was recorded, strictly.
- *
- * For deciding to act on a pid, such as signalling it or treating it as the
- * one owner of something. "Cannot tell" has to mean "no" here.
+ * Whether `pid` is still the process that was recorded, for deciding to act on
+ * it, such as signalling it. "Cannot tell" has to mean "no" here.
  */
 export function matchesProcessIdentity(
 	pid: number,
@@ -135,36 +96,22 @@ export async function matchesProcessIdentityAsync(
  */
 export type ProcessIdentityCheck = "match" | "mismatch" | "unreadable";
 
-function compareIdentity(
-	pid: number,
-	expected: string,
-	actual: string | undefined,
-): ProcessIdentityCheck {
-	if (actual === expected) return "match";
-	if (actual !== undefined) return "mismatch";
-
-	// Linux reads nothing for a pid that exited during the read.
-	return isProcessAlive(pid) ? "unreadable" : "mismatch";
-}
-
 /** {@link matchesProcessIdentityAsync}, telling "cannot tell" apart from "no". */
 export async function checkProcessIdentityAsync(
 	pid: number,
 	identity?: string,
 	signal?: AbortSignal,
 ): Promise<ProcessIdentityCheck> {
-	signal?.throwIfAborted();
-	if (!isLivePid(pid)) return "mismatch";
-	if (identity === undefined) return "match";
-
-	const actual = await readProcessIdentityAsync(pid, signal);
-	return compareIdentity(pid, identity, actual);
+	const [check] = await checkProcessIdentitiesAsync(
+		[{ pid, identity }],
+		signal,
+	);
+	return check;
 }
 
 /**
  * {@link checkProcessIdentityAsync} for a whole list, with one `ps` between
- * them, in the list's order. The caller decides what `unreadable` means for
- * it, in plain sight.
+ * them, in the list's order.
  */
 export async function checkProcessIdentitiesAsync(
 	entries: readonly { pid: number; identity?: string }[],
@@ -179,36 +126,22 @@ export async function checkProcessIdentitiesAsync(
 		signal,
 	);
 
+	// After the read: Linux reads nothing for a pid that exited during it.
 	return entries.map(({ pid, identity }): ProcessIdentityCheck => {
 		if (!isLivePid(pid)) return "mismatch";
 		if (identity === undefined) return "match";
 
-		return compareIdentity(pid, identity, actual.get(pid));
+		const current = actual.get(pid);
+		if (current === undefined) return "unreadable";
+		return current === identity ? "match" : "mismatch";
 	});
 }
 
-/**
- * Whether each process is still the one that was recorded, for a whole list
- * with one `ps` between them.
- *
- * For liveness, and deliberately more forgiving than
- * {@link matchesProcessIdentity}: that one guards signalling a pid, where
- * "cannot tell" has to mean "do not", while this one guards tearing down a
- * run's containers, where it has to mean "leave them".
- *
- * Returns a predicate rather than a filtered list so callers keep whatever
- * shape their entries have.
- */
+/** `ownersAliveSync`'s forgiving rule, asynchronously: for liveness, never for signalling. */
 export async function processIdentityMatcherAsync(
 	entries: readonly RecordedOwner[],
-): Promise<(pid: number, identity?: string) => boolean> {
+): Promise<(owner: RecordedOwner) => boolean> {
 	const alive = new Set(entries.map((entry) => entry.pid).filter(isLivePid));
 	const identities = await readProcessIdentitiesAsync([...alive]);
-	return (pid, identity) => {
-		if (!alive.has(pid)) return false;
-		const actual = identities.get(pid);
-		return (
-			identity === undefined || actual === undefined || actual === identity
-		);
-	};
+	return (owner) => alive.has(owner.pid) && ownerHolds(owner, identities);
 }

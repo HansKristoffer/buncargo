@@ -17,27 +17,16 @@ interface SpawnOrder {
 }
 
 /**
- * The order apps are spawned in.
- *
- * When `barrierApps` is given (e.g. `seed.afterApps` with `beforeApps !== false`),
- * those apps and their transitive `startAfter` prerequisites form `beforeBarrier`
- * so the caller can run the barrier task before remaining apps start.
- *
- * Two phases around the tunnel barrier: with `defer`, apps with
- * `needsPublicUrls` wait for tunnels, and so does anything that starts after
- * one of them. Within each phase, `startAfter` splits the apps into layers: an
- * app's prerequisites are all in earlier ones. A dependency outside the set
- * (not selected, or reused from another run) is already satisfied.
- *
- * Without `startAfter` or `barrierApps`, a phase is one layer.
+ * The order apps are spawned in. `barrierApps` bring their `startAfter`
+ * prerequisites into `beforeBarrier`, and with `defer`, an app that needs
+ * public URLs takes everything that starts after it into `afterTunnels`. A
+ * dependency outside `apps` (not selected, or reused) is already satisfied.
  */
 export function planSpawnOrder(
 	apps: Readonly<Record<string, OrderedApp>>,
 	defer: boolean,
 	barrierApps: readonly string[] = [],
 ): SpawnOrder {
-	// Late: the `needsPublicUrls` apps, and anything that starts after one,
-	// transitively.
 	const late = defer
 		? appDependents(
 				apps,
@@ -46,12 +35,9 @@ export function planSpawnOrder(
 			)
 		: new Set<string>();
 
-	// Barrier prerequisites: every named barrier app in `apps` plus anything
-	// they `startAfter` (transitively), so the barrier never waits on an app
-	// sitting in a later phase. Lateness passes to dependents, so a late
-	// prerequisite makes its barrier app late too.
-	const barrierRoots = barrierApps.filter((name) => name in apps);
-	for (const name of barrierRoots) {
+	// Lateness passes to dependents, so a late prerequisite makes its barrier
+	// app late too.
+	for (const name of barrierApps) {
 		if (late.has(name)) {
 			// Validation rejects this; reaching here means a caller skipped it.
 			throw new Error(
@@ -60,9 +46,7 @@ export function planSpawnOrder(
 		}
 	}
 	const preBarrier = new Set(
-		appClosure(apps, barrierRoots, (app) =>
-			app.startAfter?.filter((dependency) => dependency in apps),
-		),
+		appClosure(apps, barrierApps, (app) => app.startAfter),
 	);
 
 	const phase = (includes: (name: string) => boolean) =>

@@ -88,10 +88,7 @@ it("runs independent same-checkout sessions and stops only the session's own app
 it("rejects overlapping starts on one mutable environment before changing its selection", async () => {
 	const root = tempDir("buncargo start guard ");
 	const controller = new AbortController();
-	let entered!: () => void;
-	const hookEntered = new Promise<void>((resolve) => {
-		entered = resolve;
-	});
+	const entered = Promise.withResolvers<void>();
 	const env = createDevEnvironment(
 		{
 			projectPrefix: "start-guard",
@@ -99,7 +96,7 @@ it("rejects overlapping starts on one mutable environment before changing its se
 			apps: { web: { port: 3000, devCommand: "exit 99" } },
 			hooks: {
 				beforeServers: async () => {
-					entered();
+					entered.resolve();
 					await new Promise(() => {});
 				},
 			},
@@ -118,7 +115,7 @@ it("rejects overlapping starts on one mutable environment before changing its se
 				() => undefined,
 				(error) => error,
 			);
-		await hookEntered;
+		await entered.promise;
 		await expect(env.start({ watchdog: false })).rejects.toThrow(
 			"already starting",
 		);
@@ -133,10 +130,7 @@ it.each(["start", "startServers"] as const)(
 	"stop cancels a pending %s hook before any app can spawn",
 	async (method) => {
 		const root = tempDir("buncargo stop startup ");
-		let entered!: () => void;
-		const hookEntered = new Promise<void>((resolve) => {
-			entered = resolve;
-		});
+		const entered = Promise.withResolvers<void>();
 		const env = createDevEnvironment(
 			{
 				projectPrefix: "stop-startup",
@@ -144,7 +138,7 @@ it.each(["start", "startServers"] as const)(
 				apps: { worker: { kind: "worker", devCommand: "exit 99" } },
 				hooks: {
 					beforeServers: async () => {
-						entered();
+						entered.resolve();
 						await new Promise(() => {});
 					},
 				},
@@ -158,7 +152,7 @@ it.each(["start", "startServers"] as const)(
 				: env.startServers({ verbose: false, productionBuild: false })
 		).catch((error) => error);
 		try {
-			await hookEntered;
+			await entered.promise;
 			await env.stop({ verbose: false });
 			expect(await starting).toMatchObject({
 				message: "Startup cancelled by stop",

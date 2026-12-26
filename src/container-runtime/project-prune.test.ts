@@ -224,7 +224,7 @@ describe("planProjectPrune", () => {
 		).toEqual(["shopify-app-renamed_data"]);
 	});
 
-	it("keeps the stack checkouts share when the config sits below the top level (round 1 F1)", () => {
+	it("keeps the stack checkouts share when the config sits below the top level", () => {
 		// No worktree name reaches the project names there (see listGitCheckouts).
 		const web = (top: string, exists: boolean): GitCheckout => ({
 			root: `${top}/apps/web`,
@@ -238,7 +238,7 @@ describe("planProjectPrune", () => {
 		expect(removedVolumes(result)).toEqual(["shopify-app-web-ci_data"]);
 	});
 
-	it("keeps a dev stack started from a symlink whose name reads as a checkout's ci stack (round 1 F2)", () => {
+	it("keeps a dev stack started from a symlink whose name reads as a checkout's ci stack", () => {
 		const base = tempDir("buncargo-alias-");
 		mkdirSync(join(base, "main"));
 		symlinkSync(join(base, "main"), join(base, "main-ci"));
